@@ -23,5 +23,8 @@
   },
   "devDependencies": {
     "protobufjs": "^7.6.6"
+  },
+  "allowScripts": {
+    "ffmpeg-static": true
   }
 }

@@ -48,6 +48,7 @@ export default {
     // figurinhas longas, baixe para 500.
     kbFigurinhaLonga: 1000,
     esperaSegundos: 120,      // tempo para mandar a 2ª parte do !figaudio (foto ou áudio)
+    tempoMaximoPedidoSegundos: 300, // se um pedido travar, desiste depois disso pra não parar a fila
   },
 
   // Atraso "humano" antes de responder (ms), sorteado entre os dois valores.

@@ -86,6 +86,12 @@ npm test
 
 Testa as conversões, o formato da figurinha com som e conversas simuladas, tudo sem precisar do WhatsApp. Também serve pra conferir se o ffmpeg da sua máquina tem o que precisa.
 
+## Quando algo não funciona
+
+A janela do bot mostra cada comando que chega (`📩 !fig de Fulano`), se deu certo (`✓ pronto`) ou o erro (`✗ falhou`).
+Se aparecer `⚠️ chegou uma mensagem ... que eu não consegui ler`, é a criptografia do aparelho recém-conectado: o WhatsApp costuma reenviar sozinho; se não vier, peça pra pessoa mandar de novo.
+Comando em grupo não ativado aparece como `· ignorei`. Os avisos internos da Baileys ficam em `dados/baileys.log`.
+
 ## Configuração
 
 Tudo no `config.js`: prefixo, dono, nome do pacote/autor, regras de grupo e privado, limites e figurinha automática no privado (desligada por padrão).

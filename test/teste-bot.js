@@ -322,6 +322,44 @@ await caso('anti-flood: pedidos seguidos da mesma pessoa -> 1 aviso só, o resto
   assert.equal(avisos, 1, `avisos ${avisos}`);
 });
 
+await caso('pedido travado não para a fila: desiste e responde', async () => {
+  const sock = criarSock();
+  const linhas = [];
+  const pastaDados = await fs.mkdtemp(path.join(os.tmpdir(), 'dados-'));
+  const bot = await criarBot({
+    config: {
+      prefixo: '!', dono: [], meusComandos: true, grupos: 'ativados', privado: 'todos', atrasoResposta: [0, 0],
+      limites: { tempoMaximoPedidoSegundos: 0.3 },
+    },
+    pastaDados,
+    baixar: () => new Promise(() => {}), // download que nunca termina
+    log: { error: (...a) => linhas.push(a.join(' ')), info: (...a) => linhas.push(a.join(' ')) },
+  });
+  bot.sock = sock;
+  await bot.aoReceber({ ...msg({ texto: '!fig', midia: ['imagem', 'foto'] }), pushName: 'Yaya' });
+  assert.match(sock.enviados[0].conteudo.text, /demorou demais/);
+  assert.ok(linhas.some((l) => l.includes('📩 !fig de Yaya')), linhas.join(' / '));
+  assert.ok(linhas.some((l) => l.includes('falhou pra Yaya')), linhas.join(' / '));
+  // a fila andou: o próximo pedido é atendido
+  await bot.aoReceber({ ...msg({ texto: '!ttp oi' }), pushName: 'Outra' });
+  assert.ok(sock.enviados[1].conteudo.sticker);
+});
+
+await caso('comando em grupo não ativado aparece no log como ignorado', async () => {
+  const sock = criarSock();
+  const linhas = [];
+  const bot = await criarBot({
+    config: { prefixo: '!', dono: [], meusComandos: true, grupos: 'ativados', privado: 'todos', atrasoResposta: [0, 0], limites: {} },
+    pastaDados: await fs.mkdtemp(path.join(os.tmpdir(), 'dados-')),
+    baixar: async (m, _l, d) => fs.writeFile(d, ARQUIVOS[m.no.fake]),
+    log: { error: (...a) => linhas.push(a.join(' ')), info: (...a) => linhas.push(a.join(' ')) },
+  });
+  bot.sock = sock;
+  await bot.aoReceber({ ...msg({ jid: GRUPO, participant: AMIGO, texto: '!fig', midia: ['imagem', 'foto'] }), pushName: 'Amigo' });
+  assert.equal(sock.enviados.length, 0);
+  assert.ok(linhas.some((l) => l.includes('ignorei !fig de Amigo (grupo): grupo não ativado')), linhas.join(' / '));
+});
+
 await caso('privado "dono": só eu uso', async () => {
   const { bot, sock } = await novoBot({ config: { privado: 'dono', meusComandos: false } });
   await bot.aoReceber(msg({ texto: '!ttp oi' }));

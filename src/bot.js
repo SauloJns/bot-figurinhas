@@ -223,6 +223,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
     SEM_VIDEO: 'não consegui abrir esse vídeo 😕 tenta mandar de novo',
     GRANDE_DEMAIS: `ficou pesado demais pra figurinha 😅 tenta um pedaço menor, tipo ${p}fig 15s`,
     ARQUIVO_GRANDE: `arquivo grande demais (máx ${maxMB >= 1024 ? `${(maxMB / 1024).toFixed(maxMB % 1024 ? 1 : 0)} GB` : `${maxMB} MB`})`,
+    DEMOROU: 'demorou demais e eu desisti 😕 tenta de novo (se for vídeo, tenta um pedaço menor)',
   };
 
   const arquivoGrupos = path.join(pastaDados, 'grupos.json');
@@ -471,17 +472,30 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
       }
       return Promise.resolve();
     }
+    const inicio = agora();
     const naPasta = () =>
       withTemp(async (dir) => {
         ctx.dir = dir;
         ctx.baixados = new Map();
-        return trabalho();
+        // Nenhum pedido pode travar a fila: passou do tempo, desiste e segue pro próximo.
+        let timer;
+        const limite = new Promise((_, rej) => {
+          timer = setTimeout(() => rej(new Error('DEMOROU')), (L.tempoMaximoPedidoSegundos ?? 300) * 1000);
+        });
+        try {
+          return await Promise.race([trabalho(), limite]);
+        } finally {
+          clearTimeout(timer);
+        }
       });
-    return fila.adicionar(ctx.pessoa, naPasta).catch(async (err) => {
-      const conhecido = ERROS[err?.message];
-      if (!conhecido) log.error?.('[erro]', err);
-      await responder(ctx, conhecido ?? 'deu erro aqui 😕 tenta de novo').catch(() => {});
-    });
+    return fila
+      .adicionar(ctx.pessoa, naPasta)
+      .then(() => log.info?.(`   ✓ pronto pra ${ctx.quem} (${((agora() - inicio) / 1000).toFixed(1)} s)`))
+      .catch(async (err) => {
+        const conhecido = ERROS[err?.message];
+        log.error?.(`   ✗ falhou pra ${ctx.quem}:`, conhecido ? err.message : err);
+        await responder(ctx, conhecido ?? 'deu erro aqui 😕 tenta de novo').catch((e) => log.error?.('   ✗ nem consegui responder:', e?.message ?? e));
+      });
   }
 
   /** Recebe cada mensagem nova (evento messages.upsert do tipo "notify"). */
@@ -508,6 +522,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
       citada: normalizeMessageContent(contexto?.quotedMessage),
       expiracao: contexto?.expiration || undefined,
       chave: `${jid}|${pessoa}`,
+      quem: `${key.fromMe ? 'você' : msg.pushName || pessoa.split('@')[0]}${grupo ? ' (grupo)' : ''}`,
     };
 
     const texto = textoDe(content).trim();
@@ -526,7 +541,10 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
       await salvarGrupos();
       return responder(ctx, nome === 'ativar' ? `bot ativado aqui ✅ manda ${p}menu pra ver os comandos` : 'bot desativado aqui 💤');
     }
-    if (!grupoLiberado || !pvLiberado) return;
+    if (!grupoLiberado || !pvLiberado) {
+      if (nome) log.info?.(`· ignorei ${p}${primeira} de ${ctx.quem}: ${grupoLiberado ? 'privado bloqueado no config' : `grupo não ativado (manda ${p}ativar nele)`}`);
+      return;
+    }
 
     // Segunda parte do !figaudio (a foto ou o áudio que faltava).
     const pendente = pendentes.get(ctx.chave);
@@ -539,6 +557,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
         pendentes.delete(ctx.chave);
         const visual = pendente.visual ?? midia;
         const audio = pendente.audio ?? midia;
+        log.info?.(`📩 ${midia.tipo} pro ${p}figaudio de ${ctx.quem}`);
         return enfileirar(ctx, () => figComSom(ctx, visual, audio, pendente.opcoes));
       }
       return;
@@ -560,6 +579,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
 
     // Comando desconhecido ou mensagem comum: não faz nada (o seu WhatsApp segue normal).
     if (!nome) return;
+    log.info?.(`📩 ${p}${primeira}${args.length ? ` ${args.join(' ')}` : ''} de ${ctx.quem}`);
     return enfileirar(ctx, () => executar(ctx, nome, args));
   };
 

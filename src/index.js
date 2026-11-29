@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import makeWASocket, {
   Browsers, DisconnectReason, fetchLatestBaileysVersion, isJidBroadcast, isJidNewsletter, isJidStatusBroadcast,
-  useMultiFileAuthState,
+  proto, useMultiFileAuthState,
 } from '@whiskeysockets/baileys';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
@@ -43,7 +43,11 @@ if (faltando.length) {
 
 const cacheGrupos = new Map();
 const bot = await criarBot({ config, pastaDados: path.join(RAIZ, 'dados'), cacheGrupos, log });
-const loggerBaileys = pino({ level: process.env.LOG_BAILEYS || 'silent' });
+// Avisos internos da Baileys vão para dados/baileys.log (ajuda a descobrir problemas de conexão).
+const loggerBaileys = pino(
+  { level: process.env.LOG_BAILEYS || 'warn' },
+  pino.destination({ dest: path.join(RAIZ, 'dados', 'baileys.log'), mkdir: true, sync: false }),
+);
 
 let tentativas = 0;
 
@@ -109,7 +113,16 @@ async function conectar() {
 
   sock.ev.on('messages.upsert', ({ messages, type }) => {
     if (type !== 'notify') return;
-    for (const msg of messages) bot.aoReceber(msg).catch((err) => log.error('[mensagem]', err));
+    for (const msg of messages) {
+      // Mensagem que chegou ilegível (criptografia). A Baileys pede o reenvio sozinha;
+      // se der certo, ela chega de novo aqui com o conteúdo.
+      if (!msg.message && msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && !msg.key?.fromMe) {
+        const quem = msg.pushName || (msg.key?.participant || msg.key?.remoteJid || '').split('@')[0];
+        log.info(`⚠️  chegou uma mensagem de ${quem} que eu não consegui ler (criptografia). Pedi pro WhatsApp reenviar.`);
+        continue;
+      }
+      bot.aoReceber(msg).catch((err) => log.error('[mensagem]', err));
+    }
   });
 
   // Mantém o cache dos grupos em dia (só dos grupos que o bot já usou).

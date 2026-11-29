@@ -9,6 +9,8 @@ import {
   ttp, attp, animadaComLegenda, LIMITE_ANIMADA, LIMITE_ESTATICA, MODOS,
 } from '../src/media.js';
 import { setStickerInfo, getStickerInfo, isAnimatedWebp } from '../src/exif.js';
+import { gravarComLimite } from '../src/bot.js';
+import { Readable } from 'node:stream';
 
 const SALVAR = process.env.SALVAR_TESTES; // pasta para guardar as figurinhas geradas (opcional)
 let falhas = 0;
@@ -24,13 +26,13 @@ async function caso(nome, fn) {
   }
 }
 
-async function confereWebp(buf, { animada }) {
+async function confereWebp(buf, { animada, limite }) {
   const meta = await sharp(buf, { animated: true }).metadata();
   assert.equal(meta.format, 'webp');
   assert.equal(meta.width, 512);
   assert.equal(meta.pageHeight || meta.height, 512);
   assert.equal(isAnimatedWebp(buf), animada, `animada deveria ser ${animada}`);
-  assert.ok(buf.length <= (animada ? LIMITE_ANIMADA : LIMITE_ESTATICA), `tamanho ${buf.length} acima do limite`);
+  assert.ok(buf.length <= (limite ?? (animada ? LIMITE_ANIMADA : LIMITE_ESTATICA)), `tamanho ${buf.length} acima do limite`);
   return `${(buf.length / 1024).toFixed(0)} KB${animada ? `, ${meta.pages} quadros` : ''}`;
 }
 
@@ -155,6 +157,42 @@ await withTemp(async (dir) => {
     const webp = await animadaComLegenda(r.webp, 'legenda nova');
     await salvar('animada_legenda.webp', webp);
     return confereWebp(webp, { animada: true });
+  });
+
+  // Vídeo longo (70 s, padrão difícil de comprimir) para testar figurinhas de 30 e 60 s.
+  const videoLongo = path.join(dir, 'longo.mp4');
+  await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30:d=70', '-f', 'lavfi', '-i', 'sine=f=440:d=70',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', videoLongo]);
+  for (const segundos of [30, 60]) {
+    await caso(`vídeo longo -> figurinha de ${segundos} s (até 1000 KB)`, async () => {
+      const r = await withTemp((d) => videoParaFigurinha(videoLongo, d, { duracao: segundos, maxSeg: 60 }));
+      assert.ok(Math.abs(r.duracao - segundos) < 0.01, `duração ${r.duracao}`);
+      await salvar(`longo_${segundos}.webp`, r.webp);
+      return `${await confereWebp(r.webp, { animada: true, limite: 1000 * 1024 })}`;
+    });
+  }
+  await caso('pedido acima do máximo fica no máximo (60 s)', async () => {
+    const r = await withTemp((d) => videoParaFigurinha(videoLongo, d, { duracao: 90, maxSeg: 60, limite: 4 * 1024 * 1024 }));
+    assert.ok(Math.abs(r.duracao - 60) < 0.01, `duração ${r.duracao}`);
+  });
+  await caso('som de 60 s de um vídeo longo', async () => {
+    const s = await withTemp((d) => extrairSom(videoLongo, d, { inicio: 5, duracao: 60 }));
+    assert.ok(Math.abs(s.duracao - 60) < 0.2, `duração ${s.duracao}`);
+    return `${(s.ogg.length / 1024).toFixed(0)} KB`;
+  });
+  await caso('pedido maior que o vídeo usa só o que existe', async () => {
+    const s = await withTemp((d) => extrairSom(videoSom, d, { inicio: 0, duracao: 60 }));
+    assert.ok(Math.abs(s.duracao - 12) < 0.2, `duração ${s.duracao}`);
+  });
+
+  await caso('download vai direto pro disco e respeita o limite', async () => {
+    const partes = () => Readable.from(Array.from({ length: 50 }, () => Buffer.alloc(64 * 1024, 7)));
+    const ok = path.join(dir, 'baixado.bin');
+    await gravarComLimite(partes(), 10 * 1024 * 1024, ok);
+    assert.equal((await fs.stat(ok)).size, 50 * 64 * 1024);
+    const grande = path.join(dir, 'grande.bin');
+    await assert.rejects(gravarComLimite(partes(), 1024 * 1024, grande), /ARQUIVO_GRANDE/);
+    await assert.rejects(fs.stat(grande)); // apagou o pedaço
   });
 
   await caso('!toimg parada -> JPEG', async () => {

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { ffmpeg } from '../src/ffmpeg.js';
-import { criarBot, lerOpcoes, lerTrecho } from '../src/bot.js';
+import { criarBot, lerOpcoes, menu } from '../src/bot.js';
 import { getStickerInfo, isAnimatedWebp } from '../src/exif.js';
 import { imagemParaFigurinha } from '../src/media.js';
 
@@ -44,10 +44,16 @@ ARQUIVOS.figurinha = await imagemParaFigurinha(ARQUIVOS.foto);
 // ---------------------------------------------------------------- WhatsApp falso
 function criarSock() {
   const enviados = [];
+  const reacoes = [];
   return {
     user: { id: `${EU}:5@s.whatsapp.net` },
     enviados,
+    reacoes,
     async sendMessage(jid, conteudo, opcoes) {
+      if (conteudo.react) {
+        reacoes.push(conteudo.react.text);
+        return { key: { id: `R${reacoes.length}` } };
+      }
       const id = `BOT${enviados.length}`;
       enviados.push({ jid, conteudo, opcoes, id });
       return { key: { id, remoteJid: jid, fromMe: true }, message: { fake: true } };
@@ -97,12 +103,12 @@ async function novoBot(extra = {}) {
     config: {
       prefixo: '!', dono: [EU], meusComandos: true, grupos: 'ativados', privado: 'todos', figAutomaticaNoPrivado: false,
       figurinha: { pack: 'Pack Teste', autor: 'Autor Teste' },
-      limites: { porPessoaPorMinuto: 4, globalPorMinuto: 15, filaMaxima: 8, tamanhoMaximoMB: 16, segundosFig: 10, segundosSom: 10, esperaSegundos: 120 },
+      limites: { porPessoaPorMinuto: 4, globalPorMinuto: 15, filaMaxima: 8, tamanhoMaximoMB: 2048, segundosPadrao: 10, segundosMaximo: 60, kbFigurinhaLonga: 1000, esperaSegundos: 120 },
       atrasoResposta: [0, 0],
       ...extra.config,
     },
     pastaDados,
-    baixar: async (m) => ARQUIVOS[m.no.fake],
+    baixar: async (m, _limite, destino) => fs.writeFile(destino, ARQUIVOS[m.no.fake]),
     enviarSom: extra.enviarSom ?? (async (_sock, jid, dados) => {
       sons.push({ jid, ...dados });
       return { key: { id: `SOM${sons.length}` }, message: {} };
@@ -115,14 +121,30 @@ async function novoBot(extra = {}) {
 
 // ---------------------------------------------------------------- casos
 
-await caso('lerOpcoes/lerTrecho', async () => {
-  assert.deepEqual(lerTrecho('0:05-0:10'), { inicio: 5, duracao: 5 });
-  assert.deepEqual(lerTrecho('1:24'), { inicio: 84 });
-  assert.deepEqual(lerTrecho('5s'), { inicio: 5 });
-  assert.equal(lerTrecho('5'), null);
-  assert.equal(lerTrecho('bom-dia'), null);
-  assert.deepEqual(lerOpcoes(['redondo', '0:02-0:04', 'bom', 'dia']), { modo: 'redondo', trecho: { inicio: 2, duracao: 2 }, texto: 'bom dia' });
-  assert.deepEqual(lerOpcoes(['bom', 'redondo']), { modo: 'inteiro', trecho: null, texto: 'bom redondo' });
+await caso('lerOpcoes: formatos de tempo', async () => {
+  const v = { video: true };
+  assert.deepEqual(lerOpcoes(['20s'], v).trecho, { inicio: 0, duracao: 20 });
+  assert.deepEqual(lerOpcoes(['20seg'], v).trecho, { inicio: 0, duracao: 20 });
+  assert.deepEqual(lerOpcoes(['20'], v).trecho, { inicio: 0, duracao: 20 });
+  assert.deepEqual(lerOpcoes(['1:30', '15s'], v).trecho, { inicio: 90, duracao: 15 });
+  assert.deepEqual(lerOpcoes(['0:10-0:40'], v).trecho, { inicio: 10, duracao: 30 });
+  assert.deepEqual(lerOpcoes(['5-12'], v).trecho, { inicio: 5, duracao: 7 });
+  assert.deepEqual(lerOpcoes(['1:30'], v).trecho, { inicio: 90, duracao: undefined });
+  assert.equal(lerOpcoes(['max'], v).trecho.duracao, Infinity);
+  assert.deepEqual(lerOpcoes(['redondo', '15s', 'kkkk', 'bom'], v), { modo: 'redondo', trecho: { inicio: 0, duracao: 15 }, texto: 'kkkk bom' });
+  // em foto, número é legenda
+  assert.deepEqual(lerOpcoes(['20'], { video: false }), { modo: 'inteiro', trecho: null, texto: '20' });
+  // depois que a legenda começa, tudo é legenda
+  assert.deepEqual(lerOpcoes(['bom', 'redondo', '20s'], v), { modo: 'inteiro', trecho: null, texto: 'bom redondo 20s' });
+  assert.equal(lerOpcoes(['0s'], v).texto, '0s');
+});
+
+await caso('menu mostra os tempos', async () => {
+  const m = menu('!', { padrao: 10, maximo: 60 });
+  assert.match(m, /`!fig 20s` → os primeiros 20 segundos/);
+  assert.match(m, /• `!fig` → normal/);
+  assert.match(m, /até 60 s/);
+  assert.doesNotMatch(m, /↳/);
 });
 
 await caso('mensagem comum, foto sem comando e comando desconhecido: nada acontece', async () => {

@@ -84,30 +84,49 @@ function filtroVisual(modo) {
   }
 }
 
+// Do melhor para o mais leve. Cada degrau deixa o arquivo ~25–35% menor.
 const TENTATIVAS = [
   { fps: 15, q: 70, lado: 512 },
   { fps: 15, q: 50, lado: 512 },
-  { fps: 12, q: 40, lado: 512 },
-  { fps: 10, q: 30, lado: 480 },
-  { fps: 10, q: 20, lado: 448 },
-  { fps: 8, q: 12, lado: 384 },
+  { fps: 12, q: 45, lado: 512 },
+  { fps: 12, q: 35, lado: 480 },
+  { fps: 10, q: 30, lado: 448 },
+  { fps: 10, q: 22, lado: 416 },
+  { fps: 8, q: 20, lado: 384 },
+  { fps: 8, q: 12, lado: 352 },
+  { fps: 6, q: 10, lado: 320 },
 ];
 
+/** Degrau inicial conforme a duração (vídeo longo já começa mais leve, pra não perder tempo). */
+function degrauInicial(segundos) {
+  if (segundos <= 10.5) return 0;
+  if (segundos <= 20) return 2;
+  if (segundos <= 30) return 3;
+  if (segundos <= 45) return 5;
+  return 6;
+}
+
+/** Limite de tamanho da figurinha animada: 500 KB até 10 s; acima disso, `kbLonga`. */
+export function limiteAnimada(segundos, kbLonga = 1000) {
+  return segundos <= 10.5 ? LIMITE_ANIMADA : Math.max(LIMITE_ANIMADA, kbLonga * 1024);
+}
+
 /**
- * Vídeo/GIF -> figurinha animada 512x512 abaixo de 500 KB.
- * Vai baixando qualidade/fps até caber; se nem assim couber, encurta.
+ * Vídeo/GIF -> figurinha animada 512x512.
+ * Vai baixando qualidade/fps/tamanho até caber; se nem assim couber, encurta.
  * Devolve { webp, inicio, duracao } com o trecho realmente usado.
  */
-export async function videoParaFigurinha(entrada, dir, { modo = 'inteiro', texto = '', inicio = 0, duracao, maxSeg = 10, limite = LIMITE_ANIMADA } = {}) {
+export async function videoParaFigurinha(entrada, dir, { modo = 'inteiro', texto = '', inicio = 0, duracao, maxSeg = 60, padraoSeg = 10, kbLonga = 1000, limite } = {}) {
   const info = await probe(entrada);
   if (!info.hasVideo) throw new Error('SEM_VIDEO');
-  const total = info.duration || maxSeg;
+  const total = info.duration || padraoSeg;
   let ini = Math.min(Math.max(0, inicio), Math.max(0, total - 0.3));
-  let dur = Math.min(duracao ?? maxSeg, maxSeg, total - ini);
+  let dur = Math.min(duracao ?? padraoSeg, maxSeg, total - ini);
   if (!(dur > 0.1)) {
     ini = 0;
-    dur = Math.min(maxSeg, total);
+    dur = Math.min(duracao ?? padraoSeg, maxSeg, total);
   }
+  limite ??= limiteAnimada(dur, kbLonga);
 
   const mascara = path.join(dir, 'mascara.png');
   const legenda = path.join(dir, 'legenda.png');
@@ -148,16 +167,18 @@ export async function videoParaFigurinha(entrada, dir, { modo = 'inteiro', texto
       '-compression_level', '4', '-loop', '0',
       '-f', 'webp', saida,
     );
-    await ffmpeg(args);
+    await ffmpeg(args, { timeoutMs: 600_000 });
     return fs.readFile(saida);
   };
 
   let ultima;
-  for (let i = 0; i < TENTATIVAS.length; i++) {
+  for (let i = degrauInicial(dur); i < TENTATIVAS.length; i++) {
     const webp = await gerar(TENTATIVAS[i], dur);
     if (webp.length <= limite) return { webp, inicio: ini, duracao: dur };
     ultima = { webp, tentativa: TENTATIVAS[i] };
-    if (webp.length > limite * 2.2 && i < TENTATIVAS.length - 2) i++; // muito acima: pula um passo
+    // Muito acima do limite: pula degraus em vez de testar um por um.
+    const pulo = webp.length > limite * 3 ? 2 : webp.length > limite * 1.6 ? 1 : 0;
+    i += Math.max(0, Math.min(pulo, TENTATIVAS.length - 2 - i)); // nunca pula o último degrau
   }
   // Nem a menor qualidade coube: encurta proporcionalmente.
   for (let k = 0; k < 3; k++) {
@@ -177,13 +198,19 @@ export async function videoParaFigurinha(entrada, dir, { modo = 'inteiro', texto
  */
 export async function extrairSom(entrada, dir, { inicio = 0, duracao = 10 } = {}) {
   const saida = path.join(dir, 'som.ogg');
+  // Se o arquivo for mais curto que o pedido, o fade de saída tem que cair no fim real.
+  const total = (await probe(entrada)).duration;
+  if (total > 0) {
+    if (inicio >= total) inicio = 0;
+    duracao = Math.max(0.1, Math.min(duracao, total - inicio));
+  }
   const fade = Math.max(0, duracao - 0.12).toFixed(3);
   const log = await ffmpeg([
     '-ss', inicio.toFixed(3), '-t', duracao.toFixed(3), '-i', entrada,
     '-vn', '-map', '0:a:0', '-ac', '1', '-ar', '48000',
     '-af', `volumedetect,afade=t=in:st=0:d=0.02,afade=t=out:st=${fade}:d=0.12`,
-    '-c:a', 'libopus', '-b:a', '64k', '-f', 'ogg', saida,
-  ]);
+    '-c:a', 'libopus', '-b:a', duracao > 20 ? '48k' : '64k', '-f', 'ogg', saida,
+  ], { timeoutMs: 300_000 });
   const max = log.match(/max_volume:\s*(-?[\d.]+|-inf) dB/);
   const mudo = !max || max[1] === '-inf' || Number(max[1]) < -55;
   const ogg = await fs.readFile(saida);

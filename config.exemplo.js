@@ -40,9 +40,13 @@ export default {
     porPessoaPorMinuto: 4,    // pedidos por pessoa a cada 60 s
     globalPorMinuto: 15,      // pedidos no total a cada 60 s
     filaMaxima: 8,            // pedidos esperando ao mesmo tempo
-    tamanhoMaximoMB: 16,      // tamanho máximo do arquivo recebido
-    segundosFig: 10,          // duração máxima da figurinha animada
-    segundosSom: 10,          // duração máxima do som da figurinha
+    tamanhoMaximoMB: 2048,    // tamanho máximo do vídeo recebido (2 GB; vai direto pro disco)
+    segundosPadrao: 10,       // quanto do vídeo usar quando a pessoa não diz o tempo
+    segundosMaximo: 60,       // o máximo que dá pra pedir (!fig 60s, !fig max)
+    // Até 10 s a figurinha animada fica em até 500 KB (o limite oficial do WhatsApp).
+    // Mais longa que isso, pode ir até este tamanho. Se alguém não conseguir ver as
+    // figurinhas longas, baixe para 500.
+    kbFigurinhaLonga: 1000,
     esperaSegundos: 120,      // tempo para mandar a 2ª parte do !figaudio (foto ou áudio)
   },
 

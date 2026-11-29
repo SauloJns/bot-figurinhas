@@ -4,19 +4,24 @@ Bot que roda no seu próprio número. Seu WhatsApp continua normal e o bot só a
 
 | Comando | O que faz |
 | --- | --- |
-| `!fig` | Foto, vídeo, GIF ou figurinha → figurinha (mande com a legenda ou responda a mídia) |
-| `!fig redondo` · `cortar` · `esticar` | Formatos: círculo, quadrado cortado, esticado (o padrão é inteiro, com borda transparente) |
-| `!fig texto de cima \| texto de baixo` | Legenda estilo meme (funciona em foto, vídeo e figurinha animada) |
-| `!fig 0:05-0:10` | Usa só esse trecho do vídeo |
-| `!figaudio` (ou `!som`, `!fs`) | **Figurinha com som** 🔊: vídeo → figurinha animada com o som dele |
+| `!fig` | Foto, vídeo, GIF ou figurinha → figurinha normal (mande com a legenda ou responda a mídia) |
+| `!fig redondo` · `cortar` · `esticar` | Em círculo, quadrada cortando as bordas, ou esticada |
+| `!fig texto de cima \| texto de baixo` | Legenda estilo meme (foto, vídeo e figurinha animada) |
+| `!fig 20s` | Os primeiros 20 segundos do vídeo (até 60 s) |
+| `!fig 1:30 15s` | 15 s a partir de 1:30 |
+| `!fig 0:10-0:40` | De 0:10 até 0:40 |
+| `!fig max` | O máximo (60 s) |
+| `!figaudio` (ou `!som`, `!fs`) | **Figurinha com som** 🔊: vídeo → figurinha animada com o som dele (aceita os mesmos tempos) |
 | `!figaudio` + foto/figurinha + áudio | Figurinha com o seu áudio: mande a foto com `!figaudio` respondendo um áudio, ou mande `!figaudio` e depois o áudio |
-| `!figaudio 0:03-0:08` | Trecho do som |
 | `!ttp texto` | Figurinha de texto |
 | `!attp texto` | Texto piscando nas cores do arco-íris |
 | `!toimg` | Responda uma figurinha → vira foto (ou vídeo, se for animada) |
 | `!renomear Pack \| Autor` | Responda uma figurinha → mesma figurinha com seu nome de pacote |
 | `!menu` | Lista os comandos |
 | `!ativar` / `!desativar` | (só o dono) libera ou bloqueia o bot no grupo |
+
+Sem tempo, o vídeo vira figurinha com os primeiros 10 s. Dá pra misturar tudo: `!fig redondo 15s kkkk`.
+Vídeos de até 2 GB (baixados direto pro disco). Enquanto processa vídeo, o bot reage com ⏳ na mensagem.
 
 ## Como rodar
 
@@ -71,7 +76,7 @@ O que fica com você:
 - quem recebe precisa de um WhatsApp que já tenha o recurso; senão, vê a figurinha sem som;
 - uma atualização do WhatsApp pode mudar o formato; se o envio falhar, o bot manda a figurinha e o áudio separados.
 
-Limites: som de até 10 s (Ogg/Opus mono 48 kHz), figurinha animada até 500 KB e parada até 100 KB. O bot vai diminuindo a qualidade sozinho até caber.
+Limites: até 60 s (som em Ogg/Opus mono 48 kHz). Figurinha parada até 100 KB; animada até 500 KB quando tem até 10 s (o limite oficial do WhatsApp) e até 1000 KB quando é mais longa (`kbFigurinhaLonga` no `config.js`). Outros bots mandam figurinhas maiores que 500 KB, mas isso não é oficial: se alguém não conseguir ver as longas, baixe pra 500. O bot vai diminuindo qualidade, fps e tamanho sozinho até caber.
 
 ## Testes
 

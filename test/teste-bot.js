@@ -142,10 +142,11 @@ await caso('lerOpcoes: formatos de tempo', async () => {
 await caso('menu: !fig e !figaudio no topo, tempo explicado, sem setas', async () => {
   const m = menu('!', { maximo: 60 });
   const linhas = m.split('\n');
-  assert.match(linhas[2], /\*!fig\*/);
-  assert.match(linhas[3], /\*!figaudio\*/);
-  assert.match(m, /manda uma foto ou vídeo e escreve \*!fig\* na legenda/);
-  assert.match(m, /!fig 20s - pega 20 segundos/);
+  assert.match(linhas[2], /\*!fig\* - figurinha de foto/);
+  assert.match(linhas[3], /\*!figvideo\* - figurinha de vídeo \(sem som\)/);
+  assert.match(linhas[4], /\*!figaudio\* - figurinha de vídeo com som/);
+  assert.match(m, /manda a foto ou o vídeo e escreve o comando na legenda/);
+  assert.match(m, /!figvideo 20s - pega 20 segundos/);
   assert.match(m, /o máximo \(60s\)/);
   assert.doesNotMatch(m, /[↳→—`]/);
 });
@@ -178,6 +179,23 @@ await caso('!fig redondo respondendo um vídeo -> figurinha animada', async () =
   const { conteudo } = sock.enviados[0];
   assert.equal(conteudo.isAnimated, true);
   assert.ok(isAnimatedWebp(conteudo.sticker));
+});
+
+await caso('!figvideo 2s -> figurinha animada sem som (não usa o envio com som)', async () => {
+  const { bot, sock, sons } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!figvideo 2s', midia: ['video', 'video'] }));
+  assert.equal(sons.length, 0);
+  assert.equal(sock.enviados.length, 1);
+  assert.equal(sock.enviados[0].conteudo.isAnimated, true);
+  const meta = await sharp(sock.enviados[0].conteudo.sticker, { animated: true }).metadata();
+  assert.ok(meta.pages >= 20 && meta.pages <= 31, `quadros ${meta.pages}`); // ~2 s a 10–15 fps
+  assert.deepEqual(sock.reacoes, ['⏳', '']);
+});
+
+await caso('!figvideo sem vídeo explica o que mandar', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!figvideo' }));
+  assert.match(sock.enviados[0].conteudo.text, /tem que mandar um vídeo junto/);
 });
 
 await caso('figurinha mantém mensagens temporárias', async () => {

@@ -4,13 +4,14 @@ Bot que roda no seu próprio número. Seu WhatsApp continua normal e o bot só a
 
 | Comando | O que faz |
 | --- | --- |
-| `!fig` | Foto, vídeo, GIF ou figurinha → figurinha normal (mande com a legenda ou responda a mídia) |
+| `!fig` | Foto ou figurinha → figurinha (mande com a legenda ou responda a mídia) |
+| `!figvideo` | Vídeo ou GIF → figurinha animada sem som (o `!fig` em vídeo faz a mesma coisa) |
 | `!fig redondo` · `cortar` · `esticar` | Em círculo, quadrada cortando as bordas, ou esticada |
 | `!fig texto de cima \| texto de baixo` | Legenda estilo meme (foto, vídeo e figurinha animada) |
-| `!fig 20s` | Os primeiros 20 segundos do vídeo (até 60 s) |
-| `!fig 1:30 15s` | 15 s a partir de 1:30 |
-| `!fig 0:10-0:40` | De 0:10 até 0:40 |
-| `!fig max` | O máximo (60 s) |
+| `!figvideo 20s` | Os primeiros 20 segundos do vídeo (até 60 s) |
+| `!figvideo 1:30 15s` | 15 s a partir de 1:30 |
+| `!figvideo 0:10-0:40` | De 0:10 até 0:40 |
+| `!figvideo max` | O máximo (60 s) |
 | `!figaudio` (ou `!som`, `!fs`) | **Figurinha com som** 🔊: vídeo → figurinha animada com o som dele (aceita os mesmos tempos) |
 | `!figaudio` + foto/figurinha + áudio | Figurinha com o seu áudio: mande a foto com `!figaudio` respondendo um áudio, ou mande `!figaudio` e depois o áudio |
 | `!ttp texto` | Figurinha de texto |

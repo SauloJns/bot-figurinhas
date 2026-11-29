@@ -20,6 +20,7 @@ import { enviarFigurinhaComSom, MARCA_SOM } from './sound-sticker.js';
 
 const COMANDOS = {
   fig: ['fig', 'f', 's', 'sticker', 'figurinha'],
+  figvideo: ['figvideo', 'figvid', 'figv', 'fv'],
   figaudio: ['figaudio', 'figsom', 'fs', 'som', 'figa'],
   ttp: ['ttp'],
   attp: ['attp'],
@@ -45,19 +46,19 @@ export function menu(p = '!', { maximo = 60 } = {}) {
   return [
     '🤖 *Bot de figurinhas*',
     '',
-    `*${p}fig* - figurinha normal`,
-    `*${p}figaudio* - figurinha com som 🔊`,
+    `*${p}fig* - figurinha de foto`,
+    `*${p}figvideo* - figurinha de vídeo (sem som)`,
+    `*${p}figaudio* - figurinha de vídeo com som 🔊`,
     '',
     '*como usar:*',
-    `manda uma foto ou vídeo e escreve *${p}fig* na legenda 📸`,
-    `ou responde uma foto/vídeo que já tá na conversa com *${p}fig*`,
-    '',
-    `pra figurinha com som é igual, só que manda um *vídeo* com *${p}figaudio*`,
+    'manda a foto ou o vídeo e escreve o comando na legenda 📸',
+    'ou responde uma foto/vídeo que já tá na conversa com o comando',
     '',
     '*no vídeo dá pra escolher o tempo:*',
-    `${p}fig 20s - pega 20 segundos`,
-    `${p}fig 1:30-1:45 - pega só esse pedaço`,
-    `${p}fig max - o máximo (${maximo}s)`,
+    `${p}figvideo 20s - pega 20 segundos`,
+    `${p}figvideo 1:30-1:45 - pega só esse pedaço`,
+    `${p}figvideo max - o máximo (${maximo}s)`,
+    `funciona igual no ${p}figaudio`,
     '',
     '*outros:*',
     `${p}fig redondo - figurinha redonda`,
@@ -439,10 +440,14 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
 
   async function executar(ctx, nome, args) {
     switch (nome) {
-      case 'fig': {
+      case 'fig':
+      case 'figvideo': {
+        // !fig e !figvideo fazem a mesma coisa; o nome separado é só pra ficar claro no menu.
         const midia = acharMidia(ctx.content) ?? acharMidia(ctx.citada);
         if (!midia || midia.tipo === 'audio') {
-          return responder(ctx, `tem que mandar uma foto ou vídeo junto 📸 escreve ${p}fig na legenda dela\nou responde uma foto/vídeo da conversa com ${p}fig`);
+          return responder(ctx, nome === 'figvideo'
+            ? `tem que mandar um vídeo junto 🎬 escreve ${p}figvideo na legenda dele\nou responde um vídeo da conversa com ${p}figvideo`
+            : `tem que mandar uma foto junto 📸 escreve ${p}fig na legenda dela\nou responde uma foto da conversa com ${p}fig`);
         }
         return fig(ctx, midia, lerOpcoes(args, { video: temTempo(midia) }));
       }

@@ -40,46 +40,27 @@ const PALAVRAS_MODO = {
 };
 const PALAVRAS_MAXIMO = new Set(['max', 'máx', 'maximo', 'máximo', 'tudo', 'todo', 'completo']);
 
-/** Mensagem do !menu (formatação do WhatsApp: *negrito*, _itálico_, `código`). */
-export function menu(p = '!', { padrao = 10, maximo = 60 } = {}) {
-  const c = (s) => `\`${p}${s}\``;
+/** Mensagem do !menu (formatação do WhatsApp: *negrito*). */
+export function menu(p = '!', { maximo = 60 } = {}) {
   return [
-    '🤖 *BOT DE FIGURINHAS*',
-    '_Manda a mídia com o comando na legenda, ou responde uma mídia com o comando._',
+    '🤖 *Bot de figurinhas*',
     '',
-    `🖼️ *FIGURINHA*  ·  ${c('fig')}`,
-    'Foto, vídeo, GIF ou figurinha',
+    `*${p}fig* - faz figurinha de foto, vídeo ou gif`,
+    `*${p}figaudio* - figurinha com som, manda num vídeo 🔊`,
     '',
-    '🎨 *Formato*',
-    `• ${c('fig')} → normal, a imagem inteira`,
-    `• ${c('fig redondo')} → em círculo`,
-    `• ${c('fig cortar')} → quadrada, cortando as bordas`,
-    `• ${c('fig esticar')} → esticada pra preencher tudo`,
+    'é só mandar a mídia com o comando na legenda, ou responder a mensagem com ele',
     '',
-    '💬 *Legenda de meme*',
-    `${c('fig texto de cima | texto de baixo')}`,
+    '*no vídeo dá pra escolher o tempo:*',
+    `${p}fig 20s`,
+    `${p}fig 1:30-1:45`,
+    `${p}fig max (até ${maximo}s)`,
     '',
-    `⏱️ *Quanto do vídeo* (você escolhe, até ${maximo} s)`,
-    `• ${c('fig 20s')} → os primeiros 20 segundos`,
-    `• ${c('fig 1:30 15s')} → 15 s a partir de 1:30`,
-    `• ${c('fig 0:10-0:40')} → de 0:10 até 0:40`,
-    `• ${c('fig max')} → o máximo (${maximo} s)`,
-    `_Sem tempo, ele pega os primeiros ${padrao} s._`,
-    '',
-    `🔊 *FIGURINHA COM SOM*  ·  ${c('figaudio')}`,
-    '• Vídeo → figurinha animada com o som dele',
-    `• Aceita os mesmos tempos: ${c('figaudio 30s')}`,
-    `• Com a sua voz: manda ${c('figaudio')} numa foto e depois grava o áudio 🎤`,
-    '',
-    '✍️ *TEXTO*',
-    `• ${c('ttp oi gente')} → figurinha de texto`,
-    `• ${c('attp sextou')} → texto piscando colorido 🌈`,
-    '',
-    '🧰 *EXTRAS*',
-    `• ${c('toimg')} → figurinha vira foto ou vídeo`,
-    `• ${c('renomear Pack | Autor')} → muda o nome da figurinha`,
-    '',
-    `💡 Dá pra misturar: ${c('fig redondo 15s kkkk')}`,
+    '*outros:*',
+    `${p}fig redondo`,
+    `${p}fig texto em cima | texto embaixo`,
+    `${p}ttp oi (figurinha de texto)`,
+    `${p}attp oi (texto colorido)`,
+    `${p}toimg (figurinha vira foto)`,
   ].join('\n');
 }
 
@@ -233,12 +214,11 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
   const pendentes = new Map(); // "chat|pessoa" -> { visual?, audio?, opcoes, expira }
   const mensagens = new Map(); // id -> mensagem enviada (para reenvio quando alguém não consegue decifrar)
   const donos = new Set((config.dono ?? []).flatMap((n) => [...variantes(n)]));
-  const c = (s) => `\`${p}${s}\``;
 
   const ERROS = {
-    SEM_VIDEO: '😕 Não consegui ler esse vídeo. Tenta mandar de novo ou outro arquivo.',
-    GRANDE_DEMAIS: `😅 Ficou pesado demais pra virar figurinha. Tenta um trecho menor, tipo ${c('fig 15s')}.`,
-    ARQUIVO_GRANDE: `📦 Arquivo grande demais (máximo ${maxMB >= 1024 ? `${(maxMB / 1024).toFixed(maxMB % 1024 ? 1 : 0)} GB` : `${maxMB} MB`}).`,
+    SEM_VIDEO: 'não consegui abrir esse vídeo 😕 tenta mandar de novo',
+    GRANDE_DEMAIS: `ficou pesado demais pra figurinha 😅 tenta um pedaço menor, tipo ${p}fig 15s`,
+    ARQUIVO_GRANDE: `arquivo grande demais (máx ${maxMB >= 1024 ? `${(maxMB / 1024).toFixed(maxMB % 1024 ? 1 : 0)} GB` : `${maxMB} MB`})`,
   };
 
   const arquivoGrupos = path.join(pastaDados, 'grupos.json');
@@ -375,7 +355,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
 
     if (r.som.mudo) {
       await enviarFigurinha(ctx, r.webp);
-      return responder(ctx, '🔇 O som tava mudo, então mandei a figurinha sem som.');
+      return responder(ctx, 'o som tava mudo, mandei sem som 🔇');
     }
     const webp = await setStickerInfo(r.webp, { pack: config.figurinha?.pack ?? 'Bot', autor: config.figurinha?.autor ?? '' });
     try {
@@ -410,29 +390,24 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
       const temSom = (await probe(await arquivoDe(ctx, visual))).hasAudio;
       if (temSom) return figComSom(ctx, visual, null, opcoes);
       guardarPendente(ctx, { visual, opcoes });
-      return responder(ctx, `🔇 Esse vídeo não tem som.\n🎤 Manda um áudio (pode gravar) nos próximos ${tempoEspera()} que eu coloco nele.`);
+      return responder(ctx, `esse vídeo não tem som 🔇 manda um áudio que eu coloco nele (tem ${tempoEspera()})`);
     }
     if (visual) {
       guardarPendente(ctx, { visual, opcoes });
-      return responder(ctx, `🎤 Agora manda o áudio (pode gravar) nos próximos ${tempoEspera()}.\n_Pra desistir: ${c('cancelar')}_`);
+      return responder(ctx, `agora manda o áudio 🎤 (tem ${tempoEspera()}, ou ${p}cancelar)`);
     }
     if (audio) {
       guardarPendente(ctx, { audio, opcoes });
-      return responder(ctx, `🖼️ Agora manda a foto, vídeo ou figurinha nos próximos ${tempoEspera()}.\n_Pra desistir: ${c('cancelar')}_`);
+      return responder(ctx, `agora manda a foto, vídeo ou figurinha 🖼️ (tem ${tempoEspera()}, ou ${p}cancelar)`);
     }
-    return responder(ctx, [
-      `🔊 *Figurinha com som*`,
-      `• Manda um vídeo com ${c('figaudio')} na legenda`,
-      `• Ou manda ${c('figaudio')} numa foto e depois grava o áudio`,
-      `_Tempo: ${c('figaudio 30s')} · ${c('figaudio 0:10-0:40')}_`,
-    ].join('\n'));
+    return responder(ctx, `manda um vídeo com ${p}figaudio na legenda 🔊\nou manda ${p}figaudio numa foto e depois o áudio`);
   }
 
   // ------------------------------------------------------------ outros comandos
 
   async function toimg(ctx) {
     const midia = [acharMidia(ctx.content), acharMidia(ctx.citada)].find((m) => m?.tipo === 'figurinha');
-    if (!midia) return responder(ctx, `🔄 Responde uma figurinha com ${c('toimg')} que eu transformo em foto.`);
+    if (!midia) return responder(ctx, `responde uma figurinha com ${p}toimg`);
     const r = await figurinhaParaMidia(await bufferDe(ctx, midia), ctx.dir);
     if (r.tipo === 'imagem') return enviar(ctx, { image: r.buffer });
     return enviar(ctx, { video: r.buffer, gifPlayback: true });
@@ -440,7 +415,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
 
   async function renomear(ctx, args) {
     const midia = acharMidia(ctx.citada);
-    if (midia?.tipo !== 'figurinha') return responder(ctx, `✏️ Responde uma figurinha com ${c('renomear Pack | Autor')}`);
+    if (midia?.tipo !== 'figurinha') return responder(ctx, `responde uma figurinha com ${p}renomear nome | autor`);
     const [pack, autor] = args.join(' ').split('|').map((s) => s.trim());
     const webp = await setStickerInfo(await bufferDe(ctx, midia), {
       pack: (pack || config.figurinha?.pack || 'Bot').slice(0, 60),
@@ -451,7 +426,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
 
   async function texto(ctx, args, animado) {
     const t = (args.join(' ') || textoDe(ctx.citada)).trim().slice(0, 80);
-    if (!t) return responder(ctx, `✍️ Escreve o texto depois do comando, tipo ${c(animado ? 'attp sextou' : 'ttp bom dia')}`);
+    if (!t) return responder(ctx, `escreve o texto depois, tipo ${p}${animado ? 'attp sextou' : 'ttp bom dia'}`);
     return enviarFigurinha(ctx, animado ? await attp(t) : await ttp(t));
   }
 
@@ -462,7 +437,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
       case 'fig': {
         const midia = acharMidia(ctx.content) ?? acharMidia(ctx.citada);
         if (!midia || midia.tipo === 'audio') {
-          return responder(ctx, `📎 Manda uma foto, vídeo ou GIF com ${c('fig')} na legenda, ou responde uma mídia com ${c('fig')}.\n_Todos os comandos: ${c('menu')}_`);
+          return responder(ctx, `manda uma foto ou vídeo com ${p}fig na legenda, ou responde a mensagem com ${p}fig`);
         }
         return fig(ctx, midia, lerOpcoes(args, { video: temTempo(midia) }));
       }
@@ -477,7 +452,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
       case 'renomear':
         return renomear(ctx, args);
       case 'menu':
-        return responder(ctx, menu(p, { padrao: SEG_PADRAO, maximo: SEG_MAXIMO }));
+        return responder(ctx, menu(p, { maximo: SEG_MAXIMO }));
       default:
         return undefined;
     }
@@ -487,7 +462,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
     const v = fila.verificar(ctx.pessoa);
     if (v !== 'ok') {
       if (fila.deveAvisar(ctx.pessoa)) {
-        const aviso = v === 'ocupado' ? '⏳ Calma, ainda tô fazendo a anterior!' : '⏳ Muita coisa ao mesmo tempo, tenta daqui a pouco.';
+        const aviso = v === 'ocupado' ? 'calma, ainda tô fazendo a outra ⏳' : 'muita gente usando agora, tenta daqui a pouco ⏳';
         responder(ctx, aviso).catch(() => {});
       }
       return Promise.resolve();
@@ -501,7 +476,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
     return fila.adicionar(ctx.pessoa, naPasta).catch(async (err) => {
       const conhecido = ERROS[err?.message];
       if (!conhecido) log.error?.('[erro]', err);
-      await responder(ctx, conhecido ?? '😕 Deu erro aqui. Tenta de novo ou com outro arquivo.').catch(() => {});
+      await responder(ctx, conhecido ?? 'deu erro aqui 😕 tenta de novo').catch(() => {});
     });
   }
 
@@ -545,7 +520,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
       if (nome === 'ativar') gruposAtivos.add(jid);
       else gruposAtivos.delete(jid);
       await salvarGrupos();
-      return responder(ctx, nome === 'ativar' ? `✅ *Bot ativado neste grupo!*\nManda ${c('menu')} pra ver o que dá pra fazer.` : '💤 Bot desativado neste grupo.');
+      return responder(ctx, nome === 'ativar' ? `bot ativado aqui ✅ manda ${p}menu pra ver os comandos` : 'bot desativado aqui 💤');
     }
     if (!grupoLiberado || !pvLiberado) return;
 
@@ -566,7 +541,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
     }
 
     if (nome === 'cancelar') {
-      if (pendentes.delete(ctx.chave)) return responder(ctx, '👍 Cancelado.');
+      if (pendentes.delete(ctx.chave)) return responder(ctx, 'cancelado 👍');
       return;
     }
 

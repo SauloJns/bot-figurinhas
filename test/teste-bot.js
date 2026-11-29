@@ -139,12 +139,14 @@ await caso('lerOpcoes: formatos de tempo', async () => {
   assert.equal(lerOpcoes(['0s'], v).texto, '0s');
 });
 
-await caso('menu mostra os tempos', async () => {
-  const m = menu('!', { padrao: 10, maximo: 60 });
-  assert.match(m, /`!fig 20s` → os primeiros 20 segundos/);
-  assert.match(m, /• `!fig` → normal/);
-  assert.match(m, /até 60 s/);
-  assert.doesNotMatch(m, /↳/);
+await caso('menu: !fig e !figaudio no topo, tempo explicado, sem setas', async () => {
+  const m = menu('!', { maximo: 60 });
+  const linhas = m.split('\n');
+  assert.match(linhas[2], /\*!fig\*/);
+  assert.match(linhas[3], /\*!figaudio\*/);
+  assert.match(m, /!fig 20s/);
+  assert.match(m, /até 60s/);
+  assert.doesNotMatch(m, /[↳→—`]/);
 });
 
 await caso('mensagem comum, foto sem comando e comando desconhecido: nada acontece', async () => {
@@ -283,7 +285,7 @@ await caso('!cancelar descarta a espera', async () => {
   await bot.aoReceber(msg({ texto: '!cancelar' }));
   await bot.aoReceber(msg({ midia: ['audio', 'voz'] }));
   assert.equal(sons.length, 0);
-  assert.match(sock.enviados.at(-1).conteudo.text, /Cancelado/);
+  assert.match(sock.enviados.at(-1).conteudo.text, /cancelado/);
 });
 
 await caso('se o formato com som falhar, manda figurinha + áudio separados', async () => {

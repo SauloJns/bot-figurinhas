@@ -1,0 +1,8 @@
+node_modules/
+# login do WhatsApp: nunca suba isso
+sessao/
+# seu número e preferências
+config.js
+dados/
+*.log
+.DS_Store

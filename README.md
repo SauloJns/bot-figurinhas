@@ -25,10 +25,12 @@ Precisa só do **Node.js 20 ou mais novo** ([nodejs.org](https://nodejs.org)). O
 **Windows:** dê dois cliques em `iniciar.bat`.
 **Linux/Mac:** `npm install` e depois `npm start`.
 
-1. Na primeira vez o bot cria o `config.js` e para. Abra ele e coloque seu número em `dono` (ex.: `'5531999998888'`).
-2. Rode de novo. Aparece um QR code: no celular, **WhatsApp > Aparelhos conectados > Conectar aparelho**.
-   Prefere código em vez de QR? Coloque o número em `numeroParaCodigo` no `config.js`.
-3. Nos grupos onde quiser o bot, mande `!ativar` do seu celular.
+1. Aparece um QR code: no celular, **WhatsApp > Aparelhos conectados > Conectar aparelho**.
+   Prefere código em vez de QR? Coloque o número em `numeroParaCodigo` no `config.js` (ele é criado na primeira vez).
+2. Nos grupos onde quiser o bot, mande `!ativar` do seu celular.
+
+Rodando no seu número, não precisa preencher `dono`: o que você digita já conta como dono.
+Só preencha se o bot estiver num chip separado.
 
 O login fica salvo na pasta `sessao/`. Ela vale como o seu WhatsApp logado: **nunca compartilhe** (ela já fica fora do Git).
 Para desconectar, remova o aparelho no celular e apague a pasta `sessao/`.

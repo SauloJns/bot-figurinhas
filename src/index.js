@@ -22,12 +22,14 @@ const log = {
 const arquivoConfig = path.join(RAIZ, 'config.js');
 if (!fs.existsSync(arquivoConfig)) {
   fs.copyFileSync(path.join(RAIZ, 'config.exemplo.js'), arquivoConfig);
-  console.log('Criei o arquivo config.js. Abra ele, coloque seu número em "dono" e rode `npm start` de novo.');
-  process.exit(0);
+  console.log('Criei o config.js com as configurações padrão (dá pra editar depois).');
 }
 const config = (await import(pathToFileURL(arquivoConfig).href)).default;
-if (!config.dono?.length || config.dono.some((n) => /\D/.test(String(n).replace(/[+\s-]/g, '')))) {
-  console.log('⚠️  Coloque seu número (só dígitos, com 55 + DDD) em "dono" no config.js.');
+if ((config.dono ?? []).some((n) => /\D/.test(String(n).replace(/[+\s-]/g, '')))) {
+  console.log('⚠️  Em "dono" no config.js, use só dígitos com 55 + DDD (ex.: 5531999998888).');
+}
+if (!config.dono?.length && !config.meusComandos) {
+  console.log('⚠️  Sem "dono" e com meusComandos: false, ninguém consegue usar !ativar nos grupos.');
 }
 
 const faltando = await checkFfmpeg();

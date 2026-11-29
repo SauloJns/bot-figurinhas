@@ -5,9 +5,10 @@
 export default {
   prefixo: '!',
 
-  // Seu número (o dono), com 55 + DDD. Ex.: '5531999998888'.
+  // Se o bot roda no SEU número, pode deixar vazio: o que você digita já conta como dono.
+  // Se ele roda num chip separado, coloque aqui o seu número com 55 + DDD (ex.: '5531999998888').
   // O dono pode usar !ativar e !desativar nos grupos.
-  dono: ['55DDDNUMERO'],
+  dono: [],
 
   // Preencha com o número do WhatsApp que o bot vai usar (55 + DDD) para conectar
   // por CÓDIGO (WhatsApp > Aparelhos conectados > Conectar com número de telefone).

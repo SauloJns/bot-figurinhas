@@ -1,0 +1,178 @@
+// Teste das conversões (não precisa de WhatsApp). Rode: npm test
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import sharp from 'sharp';
+import { ffmpeg, checkFfmpeg } from '../src/ffmpeg.js';
+import {
+  withTemp, imagemParaFigurinha, videoParaFigurinha, extrairSom, figurinhaParaMidia,
+  ttp, attp, animadaComLegenda, LIMITE_ANIMADA, LIMITE_ESTATICA, MODOS,
+} from '../src/media.js';
+import { setStickerInfo, getStickerInfo, isAnimatedWebp } from '../src/exif.js';
+
+const SALVAR = process.env.SALVAR_TESTES; // pasta para guardar as figurinhas geradas (opcional)
+let falhas = 0;
+
+async function caso(nome, fn) {
+  const t = Date.now();
+  try {
+    const extra = await fn();
+    console.log(`✅ ${nome} (${((Date.now() - t) / 1000).toFixed(1)} s)${extra ? ` — ${extra}` : ''}`);
+  } catch (err) {
+    falhas++;
+    console.log(`❌ ${nome}: ${err.stack || err}`);
+  }
+}
+
+async function confereWebp(buf, { animada }) {
+  const meta = await sharp(buf, { animated: true }).metadata();
+  assert.equal(meta.format, 'webp');
+  assert.equal(meta.width, 512);
+  assert.equal(meta.pageHeight || meta.height, 512);
+  assert.equal(isAnimatedWebp(buf), animada, `animada deveria ser ${animada}`);
+  assert.ok(buf.length <= (animada ? LIMITE_ANIMADA : LIMITE_ESTATICA), `tamanho ${buf.length} acima do limite`);
+  return `${(buf.length / 1024).toFixed(0)} KB${animada ? `, ${meta.pages} quadros` : ''}`;
+}
+
+async function salvar(nome, buf) {
+  if (SALVAR) {
+    await fs.mkdir(SALVAR, { recursive: true });
+    await fs.writeFile(path.join(SALVAR, nome), buf);
+  }
+}
+
+await withTemp(async (dir) => {
+  const faltando = await checkFfmpeg();
+  assert.deepEqual(faltando, [], `ffmpeg sem: ${faltando.join(', ')}`);
+
+  // Mídias de teste geradas na hora (padrões difíceis de comprimir, para testar os limites).
+  const foto = path.join(dir, 'foto.jpg');
+  const videoSom = path.join(dir, 'video_som.mp4');
+  const videoMudo = path.join(dir, 'video_mudo.mp4');
+  const videoSilencio = path.join(dir, 'video_silencio.mp4');
+  const gif = path.join(dir, 'a.gif');
+  const voz = path.join(dir, 'voz.ogg');
+  await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=1600x1000', '-frames:v', '1', foto]);
+  await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30:d=12', '-f', 'lavfi', '-i', 'sine=f=440:d=12',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', videoSom]);
+  await ffmpeg(['-f', 'lavfi', '-i', 'testsrc=s=720x1280:r=30:d=5', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', videoMudo]);
+  await ffmpeg(['-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono', '-f', 'lavfi', '-i', 'testsrc2=s=640x480:r=30',
+    '-t', '4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', videoSilencio]);
+  await ffmpeg(['-f', 'lavfi', '-i', 'mandelbrot=s=480x360:r=15', '-t', '3', gif]);
+  await ffmpeg(['-f', 'lavfi', '-i', 'sine=f=300:d=6,volume=0.5', '-ac', '1', '-ar', '48000', '-c:a', 'libopus', voz]);
+  const fotoBuf = await fs.readFile(foto);
+
+  for (const modo of MODOS) {
+    await caso(`foto -> figurinha (${modo})`, async () => {
+      const webp = await imagemParaFigurinha(fotoBuf, { modo });
+      await salvar(`foto_${modo}.webp`, webp);
+      return confereWebp(webp, { animada: false });
+    });
+  }
+
+  await caso('foto -> figurinha com legenda em cima | embaixo', async () => {
+    const webp = await imagemParaFigurinha(fotoBuf, { modo: 'cortar', texto: 'quando o bot | funciona de primeira' });
+    await salvar('foto_legenda.webp', webp);
+    return confereWebp(webp, { animada: false });
+  });
+
+  for (const modo of MODOS) {
+    await caso(`vídeo -> figurinha animada (${modo})`, async () => {
+      const r = await withTemp((d) => videoParaFigurinha(videoSom, d, { modo }));
+      await salvar(`video_${modo}.webp`, r.webp);
+      assert.ok(r.duracao <= 10.01);
+      return `${await confereWebp(r.webp, { animada: true })}, ${r.duracao.toFixed(1)} s`;
+    });
+  }
+
+  await caso('vídeo com trecho 0:03-0:06 e legenda', async () => {
+    const r = await withTemp((d) => videoParaFigurinha(videoSom, d, { inicio: 3, duracao: 3, texto: 'teste' }));
+    assert.equal(r.inicio, 3);
+    assert.ok(Math.abs(r.duracao - 3) < 0.01);
+    await salvar('video_trecho.webp', r.webp);
+    return confereWebp(r.webp, { animada: true });
+  });
+
+  await caso('GIF -> figurinha animada', async () => {
+    const r = await withTemp((d) => videoParaFigurinha(gif, d, {}));
+    return confereWebp(r.webp, { animada: true });
+  });
+
+  await caso('som do vídeo (Ogg/Opus, 10 s, não mudo)', async () => {
+    const s = await withTemp((d) => extrairSom(videoSom, d, { inicio: 0, duracao: 10 }));
+    assert.equal(s.ogg.subarray(0, 4).toString(), 'OggS');
+    assert.ok(s.ogg.includes(Buffer.from('OpusHead')));
+    assert.equal(s.mudo, false);
+    assert.ok(Math.abs(s.duracao - 10) < 0.1, `duração ${s.duracao}`);
+    return `${(s.ogg.length / 1024).toFixed(0)} KB`;
+  });
+
+  await caso('áudio de voz recortado em 2 s', async () => {
+    const s = await withTemp((d) => extrairSom(voz, d, { inicio: 1, duracao: 2 }));
+    assert.equal(s.mudo, false);
+    assert.ok(Math.abs(s.duracao - 2) < 0.1, `duração ${s.duracao}`);
+  });
+
+  await caso('vídeo silencioso é detectado como mudo', async () => {
+    const s = await withTemp((d) => extrairSom(videoSilencio, d, { duracao: 4 }));
+    assert.equal(s.mudo, true);
+  });
+
+  await caso('vídeo sem faixa de áudio dá erro ao extrair som', async () => {
+    await assert.rejects(withTemp((d) => extrairSom(videoMudo, d, { duracao: 4 })));
+  });
+
+  await caso('EXIF (pack e autor) gravado e lido', async () => {
+    const webp = await imagemParaFigurinha(fotoBuf);
+    const comInfo = await setStickerInfo(webp, { pack: 'Bot do Saulo', autor: 'teste' });
+    const info = await getStickerInfo(comInfo);
+    assert.equal(info['sticker-pack-name'], 'Bot do Saulo');
+    assert.equal(info['sticker-pack-publisher'], 'teste');
+    return confereWebp(comInfo, { animada: false });
+  });
+
+  await caso('EXIF em figurinha animada mantém a animação', async () => {
+    const r = await withTemp((d) => videoParaFigurinha(videoMudo, d, {}));
+    const comInfo = await setStickerInfo(r.webp, { pack: 'P', autor: 'A' });
+    assert.equal((await getStickerInfo(comInfo))['sticker-pack-name'], 'P');
+    return confereWebp(comInfo, { animada: true });
+  });
+
+  await caso('!ttp', async () => {
+    const webp = await ttp('bom dia grupo');
+    await salvar('ttp.webp', webp);
+    return confereWebp(webp, { animada: false });
+  });
+
+  await caso('!attp', async () => {
+    const webp = await attp('SEXTOU');
+    await salvar('attp.webp', webp);
+    return confereWebp(webp, { animada: true });
+  });
+
+  await caso('figurinha animada + legenda', async () => {
+    const r = await withTemp((d) => videoParaFigurinha(videoMudo, d, { maxSeg: 3 }));
+    const webp = await animadaComLegenda(r.webp, 'legenda nova');
+    await salvar('animada_legenda.webp', webp);
+    return confereWebp(webp, { animada: true });
+  });
+
+  await caso('!toimg parada -> JPEG', async () => {
+    const r = await withTemp(async (d) => figurinhaParaMidia(await imagemParaFigurinha(fotoBuf), d));
+    assert.equal(r.tipo, 'imagem');
+    assert.equal((await sharp(r.buffer).metadata()).format, 'jpeg');
+  });
+
+  await caso('!toimg animada -> MP4', async () => {
+    const r = await withTemp(async (d) => {
+      const fig = await videoParaFigurinha(videoMudo, d, { maxSeg: 3 });
+      return figurinhaParaMidia(fig.webp, d);
+    });
+    assert.equal(r.tipo, 'video');
+    assert.equal(r.buffer.subarray(4, 8).toString(), 'ftyp');
+    return `${(r.buffer.length / 1024).toFixed(0)} KB`;
+  });
+});
+
+console.log(falhas ? `\n${falhas} teste(s) falharam.` : '\nTudo certo.');
+process.exitCode = falhas ? 1 : 0;

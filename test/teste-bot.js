@@ -1,0 +1,318 @@
+// Simula conversas (WhatsApp falso) e confere o que o bot responde. Rode: npm test
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import sharp from 'sharp';
+import { ffmpeg } from '../src/ffmpeg.js';
+import { criarBot, lerOpcoes, lerTrecho } from '../src/bot.js';
+import { getStickerInfo, isAnimatedWebp } from '../src/exif.js';
+import { imagemParaFigurinha } from '../src/media.js';
+
+const EU = '5531988887777'; // dono (com o 9)
+const EU_SEM_9 = '553188887777';
+const AMIGO = '5531911112222@s.whatsapp.net';
+const GRUPO = '120363000000000000@g.us';
+
+let falhas = 0;
+async function caso(nome, fn) {
+  try {
+    await fn();
+    console.log(`✅ ${nome}`);
+  } catch (err) {
+    falhas++;
+    console.log(`❌ ${nome}: ${err.stack || err}`);
+  }
+}
+
+// ---------------------------------------------------------------- mídias de teste
+const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'teste-bot-'));
+const arq = (n) => path.join(dir, n);
+await ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=s=800x600', '-frames:v', '1', arq('foto.jpg')]);
+await ffmpeg(['-f', 'lavfi', '-i', 'testsrc=s=640x360:r=25:d=4', '-f', 'lavfi', '-i', 'sine=f=500:d=4',
+  '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', arq('video.mp4')]);
+await ffmpeg(['-f', 'lavfi', '-i', 'testsrc=s=640x360:r=25:d=3', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', arq('mudo.mp4')]);
+await ffmpeg(['-f', 'lavfi', '-i', 'sine=f=300:d=5', '-ac', '1', '-ar', '48000', '-c:a', 'libopus', arq('voz.ogg')]);
+const ARQUIVOS = {
+  foto: await fs.readFile(arq('foto.jpg')),
+  video: await fs.readFile(arq('video.mp4')),
+  mudo: await fs.readFile(arq('mudo.mp4')),
+  voz: await fs.readFile(arq('voz.ogg')),
+};
+ARQUIVOS.figurinha = await imagemParaFigurinha(ARQUIVOS.foto);
+
+// ---------------------------------------------------------------- WhatsApp falso
+function criarSock() {
+  const enviados = [];
+  return {
+    user: { id: `${EU}:5@s.whatsapp.net` },
+    enviados,
+    async sendMessage(jid, conteudo, opcoes) {
+      const id = `BOT${enviados.length}`;
+      enviados.push({ jid, conteudo, opcoes, id });
+      return { key: { id, remoteJid: jid, fromMe: true }, message: { fake: true } };
+    },
+    async sendPresenceUpdate() {},
+    async groupMetadata(jid) {
+      return { id: jid, participants: [] };
+    },
+  };
+}
+
+let seq = 0;
+const midiaMsg = {
+  imagem: (f) => ({ imageMessage: { fake: f, mimetype: 'image/jpeg', fileLength: ARQUIVOS[f].length } }),
+  video: (f) => ({ videoMessage: { fake: f, mimetype: 'video/mp4', fileLength: ARQUIVOS[f].length } }),
+  audio: (f) => ({ audioMessage: { fake: f, mimetype: 'audio/ogg; codecs=opus', ptt: true, fileLength: ARQUIVOS[f].length } }),
+  figurinha: (f) => ({ stickerMessage: { fake: f, mimetype: 'image/webp', fileLength: ARQUIVOS[f].length } }),
+};
+
+/** Monta uma mensagem recebida. */
+function msg({ jid = AMIGO, participant, participantAlt, fromMe = false, texto, midia, citada, idade = 0, expiracao }) {
+  const contextInfo = citada || expiracao ? { quotedMessage: citada, stanzaId: 'Q1', expiration: expiracao } : undefined;
+  let message;
+  if (midia) {
+    const [tipo, f] = midia;
+    message = midiaMsg[tipo](f);
+    const no = Object.values(message)[0];
+    if (texto) no.caption = texto;
+    if (contextInfo) no.contextInfo = contextInfo;
+  } else if (contextInfo) {
+    message = { extendedTextMessage: { text: texto, contextInfo } };
+  } else {
+    message = { conversation: texto };
+  }
+  return {
+    key: { remoteJid: jid, fromMe, id: `MSG${seq++}`, participant, participantAlt },
+    message,
+    messageTimestamp: Math.floor((Date.now() - idade * 1000) / 1000),
+  };
+}
+
+async function novoBot(extra = {}) {
+  const sock = criarSock();
+  const sons = [];
+  const pastaDados = await fs.mkdtemp(path.join(os.tmpdir(), 'dados-'));
+  const bot = await criarBot({
+    config: {
+      prefixo: '!', dono: [EU], meusComandos: true, grupos: 'ativados', privado: 'todos', figAutomaticaNoPrivado: false,
+      figurinha: { pack: 'Pack Teste', autor: 'Autor Teste' },
+      limites: { porPessoaPorMinuto: 4, globalPorMinuto: 15, filaMaxima: 8, tamanhoMaximoMB: 16, segundosFig: 10, segundosSom: 10, esperaSegundos: 120 },
+      atrasoResposta: [0, 0],
+      ...extra.config,
+    },
+    pastaDados,
+    baixar: async (m) => ARQUIVOS[m.no.fake],
+    enviarSom: extra.enviarSom ?? (async (_sock, jid, dados) => {
+      sons.push({ jid, ...dados });
+      return { key: { id: `SOM${sons.length}` }, message: {} };
+    }),
+    log: { error() {}, info() {} },
+  });
+  bot.sock = sock;
+  return { bot, sock, sons };
+}
+
+// ---------------------------------------------------------------- casos
+
+await caso('lerOpcoes/lerTrecho', async () => {
+  assert.deepEqual(lerTrecho('0:05-0:10'), { inicio: 5, duracao: 5 });
+  assert.deepEqual(lerTrecho('1:24'), { inicio: 84 });
+  assert.deepEqual(lerTrecho('5s'), { inicio: 5 });
+  assert.equal(lerTrecho('5'), null);
+  assert.equal(lerTrecho('bom-dia'), null);
+  assert.deepEqual(lerOpcoes(['redondo', '0:02-0:04', 'bom', 'dia']), { modo: 'redondo', trecho: { inicio: 2, duracao: 2 }, texto: 'bom dia' });
+  assert.deepEqual(lerOpcoes(['bom', 'redondo']), { modo: 'inteiro', trecho: null, texto: 'bom redondo' });
+});
+
+await caso('mensagem comum, foto sem comando e comando desconhecido: nada acontece', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ texto: 'oi, tudo bem?' }));
+  await bot.aoReceber(msg({ midia: ['imagem', 'foto'] }));
+  await bot.aoReceber(msg({ texto: '!comandoqualquer' }));
+  await bot.aoReceber(msg({ texto: '!' }));
+  assert.equal(sock.enviados.length, 0);
+});
+
+await caso('!fig com foto no privado vira figurinha com pack/autor, respondendo a mensagem', async () => {
+  const { bot, sock } = await novoBot();
+  const m = msg({ texto: '!fig', midia: ['imagem', 'foto'] });
+  await bot.aoReceber(m);
+  assert.equal(sock.enviados.length, 1);
+  const { conteudo, opcoes, jid } = sock.enviados[0];
+  assert.equal(jid, AMIGO);
+  assert.equal(opcoes.quoted, m);
+  assert.ok(Buffer.isBuffer(conteudo.sticker));
+  assert.equal(conteudo.isAnimated, false);
+  assert.equal((await getStickerInfo(conteudo.sticker))['sticker-pack-name'], 'Pack Teste');
+});
+
+await caso('!fig redondo respondendo um vídeo -> figurinha animada', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!f redondo', citada: midiaMsg.video('video') }));
+  const { conteudo } = sock.enviados[0];
+  assert.equal(conteudo.isAnimated, true);
+  assert.ok(isAnimatedWebp(conteudo.sticker));
+});
+
+await caso('figurinha mantém mensagens temporárias', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!fig', midia: ['imagem', 'foto'], expiracao: 86400, citada: { conversation: 'x' } }));
+  assert.equal(sock.enviados[0].opcoes.ephemeralExpiration, 86400);
+});
+
+await caso('mensagem antiga (bot estava desligado) é ignorada', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!fig', midia: ['imagem', 'foto'], idade: 600 }));
+  assert.equal(sock.enviados.length, 0);
+});
+
+await caso('grupo não ativado: amigo é ignorado; dono usa normalmente', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ jid: GRUPO, participant: AMIGO, texto: '!fig', midia: ['imagem', 'foto'] }));
+  assert.equal(sock.enviados.length, 0);
+  await bot.aoReceber(msg({ jid: GRUPO, fromMe: true, texto: '!fig', midia: ['imagem', 'foto'] }));
+  assert.equal(sock.enviados.length, 1);
+});
+
+await caso('!ativar: amigo não pode; dono (via LID + número sem o 9) pode; aí o grupo libera', async () => {
+  const { bot, sock } = await novoBot({ config: { meusComandos: false } });
+  await bot.aoReceber(msg({ jid: GRUPO, participant: AMIGO, texto: '!ativar' }));
+  assert.equal(sock.enviados.length, 0);
+  await bot.aoReceber(msg({ jid: GRUPO, participant: '99999999@lid', participantAlt: `${EU_SEM_9}@s.whatsapp.net`, texto: '!ativar' }));
+  assert.equal(sock.enviados.length, 1);
+  assert.match(sock.enviados[0].conteudo.text, /ativado/);
+  await bot.aoReceber(msg({ jid: GRUPO, participant: AMIGO, texto: '!fig', midia: ['imagem', 'foto'] }));
+  assert.equal(sock.enviados.length, 2);
+  assert.ok(sock.enviados[1].conteudo.sticker);
+  await bot.aoReceber(msg({ jid: GRUPO, participant: '99999999@lid', participantAlt: `${EU_SEM_9}@s.whatsapp.net`, texto: '!desativar' }));
+  await bot.aoReceber(msg({ jid: GRUPO, participant: AMIGO, texto: '!fig', midia: ['imagem', 'foto'] }));
+  assert.equal(sock.enviados.length, 3);
+});
+
+await caso('meus comandos funcionam; as mensagens que o próprio bot mandou não', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ fromMe: true, texto: '!ttp oi' }));
+  assert.equal(sock.enviados.length, 1);
+  const eco = msg({ fromMe: true, texto: '!ttp oi' });
+  eco.key.id = sock.enviados[0].id;
+  await bot.aoReceber(eco);
+  assert.equal(sock.enviados.length, 1);
+  const off = await novoBot({ config: { meusComandos: false } });
+  await off.bot.aoReceber(msg({ fromMe: true, texto: '!ttp oi' }));
+  assert.equal(off.sock.enviados.length, 0);
+});
+
+await caso('!figaudio em vídeo com som -> figurinha com som (animada, ~4 s)', async () => {
+  const { bot, sock, sons } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!figaudio', midia: ['video', 'video'] }));
+  assert.equal(sock.enviados.length, 0);
+  assert.equal(sons.length, 1);
+  assert.equal(sons[0].animada, true);
+  assert.ok(Math.abs(sons[0].segundos - 4) < 0.2, `segundos ${sons[0].segundos}`);
+  assert.equal(sons[0].ogg.subarray(0, 4).toString(), 'OggS');
+  assert.equal((await getStickerInfo(sons[0].webp))['sticker-pack-publisher'], 'Autor Teste');
+});
+
+await caso('!figaudio com trecho 0:01-0:03 -> 2 s', async () => {
+  const { bot, sons } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!som 0:01-0:03', citada: midiaMsg.video('video') }));
+  assert.ok(Math.abs(sons[0].segundos - 2) < 0.2, `segundos ${sons[0].segundos}`);
+});
+
+await caso('!figaudio em foto pede o áudio; o áudio seguinte completa (figurinha parada com som)', async () => {
+  const { bot, sock, sons } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!figaudio', midia: ['imagem', 'foto'] }));
+  assert.match(sock.enviados[0].conteudo.text, /manda o áudio/);
+  await bot.aoReceber(msg({ texto: 'kkkk' })); // conversa no meio não atrapalha
+  await bot.aoReceber(msg({ midia: ['audio', 'voz'] }));
+  assert.equal(sons.length, 1);
+  assert.equal(sons[0].animada, false);
+  assert.ok(Math.abs(sons[0].segundos - 5) < 0.2);
+});
+
+await caso('foto com legenda !figaudio respondendo um áudio: sai de uma vez', async () => {
+  const { bot, sons } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!figaudio', midia: ['imagem', 'foto'], citada: midiaMsg.audio('voz') }));
+  assert.equal(sons.length, 1);
+  assert.equal(sons[0].animada, false);
+});
+
+await caso('!figaudio respondendo um áudio, depois manda uma figurinha', async () => {
+  const { bot, sock, sons } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!figaudio', citada: midiaMsg.audio('voz') }));
+  assert.match(sock.enviados[0].conteudo.text, /foto, vídeo ou figurinha/);
+  await bot.aoReceber(msg({ midia: ['figurinha', 'figurinha'] }));
+  assert.equal(sons.length, 1);
+});
+
+await caso('!figaudio em vídeo sem som pede um áudio', async () => {
+  const { bot, sock, sons } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!figaudio', midia: ['video', 'mudo'] }));
+  assert.match(sock.enviados[0].conteudo.text, /não tem som/);
+  await bot.aoReceber(msg({ midia: ['audio', 'voz'] }));
+  assert.equal(sons.length, 1);
+  assert.equal(sons[0].animada, true);
+});
+
+await caso('!cancelar descarta a espera', async () => {
+  const { bot, sock, sons } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!figaudio', midia: ['imagem', 'foto'] }));
+  await bot.aoReceber(msg({ texto: '!cancelar' }));
+  await bot.aoReceber(msg({ midia: ['audio', 'voz'] }));
+  assert.equal(sons.length, 0);
+  assert.match(sock.enviados.at(-1).conteudo.text, /Cancelado/);
+});
+
+await caso('se o formato com som falhar, manda figurinha + áudio separados', async () => {
+  const { bot, sock } = await novoBot({ enviarSom: async () => { throw new Error('mudou o formato'); } });
+  await bot.aoReceber(msg({ texto: '!figaudio', midia: ['video', 'video'] }));
+  assert.equal(sock.enviados.length, 2);
+  assert.ok(sock.enviados[0].conteudo.sticker);
+  assert.equal(sock.enviados[1].conteudo.ptt, true);
+});
+
+await caso('!toimg, !renomear, !attp e !menu', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!toimg', citada: midiaMsg.figurinha('figurinha') }));
+  assert.ok(sock.enviados[0].conteudo.image);
+  await bot.aoReceber(msg({ texto: '!renomear Meu Pack | Eu', citada: midiaMsg.figurinha('figurinha') }));
+  const info = await getStickerInfo(sock.enviados[1].conteudo.sticker);
+  assert.equal(info['sticker-pack-name'], 'Meu Pack');
+  assert.equal(info['sticker-pack-publisher'], 'Eu');
+  await bot.aoReceber(msg({ texto: '!attp sextou' }));
+  assert.equal(sock.enviados[2].conteudo.isAnimated, true);
+  await bot.aoReceber(msg({ texto: '!menu' }));
+  assert.match(sock.enviados[3].conteudo.text, /figaudio/);
+});
+
+await caso('anti-flood: pedidos seguidos da mesma pessoa -> 1 aviso só, o resto ignorado', async () => {
+  const { bot, sock } = await novoBot({ config: { limites: { porPessoaPorMinuto: 2, globalPorMinuto: 15, filaMaxima: 8 } } });
+  const pedidos = [];
+  for (let i = 0; i < 6; i++) pedidos.push(bot.aoReceber(msg({ texto: `!ttp ${i}` })));
+  await Promise.all(pedidos);
+  const figurinhas = sock.enviados.filter((e) => e.conteudo.sticker).length;
+  const avisos = sock.enviados.filter((e) => e.conteudo.text).length;
+  assert.equal(figurinhas, 1, `figurinhas ${figurinhas}`);
+  assert.equal(avisos, 1, `avisos ${avisos}`);
+});
+
+await caso('privado "dono": só eu uso', async () => {
+  const { bot, sock } = await novoBot({ config: { privado: 'dono', meusComandos: false } });
+  await bot.aoReceber(msg({ texto: '!ttp oi' }));
+  assert.equal(sock.enviados.length, 0);
+  await bot.aoReceber(msg({ jid: `${EU}@s.whatsapp.net`, texto: '!ttp oi' }));
+  assert.equal(sock.enviados.length, 1);
+});
+
+await caso('figurinha automática no privado só quando ligada', async () => {
+  const { bot, sock } = await novoBot({ config: { figAutomaticaNoPrivado: true } });
+  await bot.aoReceber(msg({ midia: ['imagem', 'foto'] }));
+  assert.equal(sock.enviados.length, 1);
+  await bot.aoReceber(msg({ jid: GRUPO, participant: AMIGO, midia: ['imagem', 'foto'] }));
+  assert.equal(sock.enviados.length, 1);
+});
+
+await fs.rm(dir, { recursive: true, force: true });
+console.log(falhas ? `\n${falhas} teste(s) falharam.` : '\nTudo certo.');
+process.exitCode = falhas ? 1 : 0;

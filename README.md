@@ -1,0 +1,85 @@
+# 🤖 Bot de figurinhas para WhatsApp
+
+Bot que roda no seu próprio número. Seu WhatsApp continua normal e o bot só age quando alguém manda um comando.
+
+| Comando | O que faz |
+| --- | --- |
+| `!fig` | Foto, vídeo, GIF ou figurinha → figurinha (mande com a legenda ou responda a mídia) |
+| `!fig redondo` · `cortar` · `esticar` | Formatos: círculo, quadrado cortado, esticado (o padrão é inteiro, com borda transparente) |
+| `!fig texto de cima \| texto de baixo` | Legenda estilo meme (funciona em foto, vídeo e figurinha animada) |
+| `!fig 0:05-0:10` | Usa só esse trecho do vídeo |
+| `!figaudio` (ou `!som`, `!fs`) | **Figurinha com som** 🔊: vídeo → figurinha animada com o som dele |
+| `!figaudio` + foto/figurinha + áudio | Figurinha com o seu áudio: mande a foto com `!figaudio` respondendo um áudio, ou mande `!figaudio` e depois o áudio |
+| `!figaudio 0:03-0:08` | Trecho do som |
+| `!ttp texto` | Figurinha de texto |
+| `!attp texto` | Texto piscando nas cores do arco-íris |
+| `!toimg` | Responda uma figurinha → vira foto (ou vídeo, se for animada) |
+| `!renomear Pack \| Autor` | Responda uma figurinha → mesma figurinha com seu nome de pacote |
+| `!menu` | Lista os comandos |
+| `!ativar` / `!desativar` | (só o dono) libera ou bloqueia o bot no grupo |
+
+## Como rodar
+
+Precisa só do **Node.js 20 ou mais novo** ([nodejs.org](https://nodejs.org)). O ffmpeg já vem junto.
+
+**Windows:** dê dois cliques em `iniciar.bat`.
+**Linux/Mac:** `npm install` e depois `npm start`.
+
+1. Na primeira vez o bot cria o `config.js` e para. Abra ele e coloque seu número em `dono` (ex.: `'5531999998888'`).
+2. Rode de novo. Aparece um QR code: no celular, **WhatsApp > Aparelhos conectados > Conectar aparelho**.
+   Prefere código em vez de QR? Coloque o número em `numeroParaCodigo` no `config.js`.
+3. Nos grupos onde quiser o bot, mande `!ativar` do seu celular.
+
+O login fica salvo na pasta `sessao/`. Ela vale como o seu WhatsApp logado: **nunca compartilhe** (ela já fica fora do Git).
+Para desconectar, remova o aparelho no celular e apague a pasta `sessao/`.
+
+## No seu número pessoal: o que muda e o que não muda
+
+- O bot entra como um **aparelho conectado**, igual ao WhatsApp Web.
+- Ele **não** marca mensagens como lidas, **não** recusa ligações e **não** baixa seu histórico completo.
+- Ele também **não** fica como "online" (`markOnlineOnConnect: false`). Essa é a opção que a Baileys indica pro celular continuar recebendo notificação.
+- Mensagem comum, foto sem comando e comando que ele não conhece: o bot ignora.
+- Quando ele responde, aparece "digitando…" por um ou dois segundos na conversa, como se fosse você.
+- Os comandos que **você** digita também funcionam (`meusComandos: true`).
+
+## Para evitar bloqueio
+
+Nenhum bot não oficial é 100% seguro: a Baileys é um cliente não oficial, e isso vai contra os termos do WhatsApp. O risco existe; o que dá pra fazer é ficar longe do comportamento de spam. O bot já faz isto:
+
+- só responde a comandos e nunca manda mensagem por conta própria;
+- processa um pedido por vez, com limite por pessoa (4/min) e geral (15/min); quem insiste recebe **um** aviso e depois é ignorado;
+- ignora mensagens acumuladas enquanto estava desligado (não sai respondendo tudo de uma vez quando liga);
+- em grupo, só responde onde você mandou `!ativar`;
+- espera um tempinho aleatório antes de responder;
+- guarda os dados dos grupos em cache (não fica consultando o servidor a cada envio);
+- reconecta com espera crescente se a conexão cair, e para de vez se você desconectar pelo celular.
+
+O que fica com você:
+
+- se puder, use um **chip separado**; se o número for banido, você não perde o seu;
+- não coloque o bot em grupo grande de desconhecidos, nem deixe `grupos: 'todos'`;
+- rode uma cópia só do bot por número;
+- mantenha a Baileys atualizada quando sair versão nova (o número dela está fixo no `package.json`).
+
+## Sobre a figurinha com som
+
+É um recurso **novo** no WhatsApp: foi encontrado no beta 2.26.41 do Android em out/2026 e ainda está sendo liberado aos poucos. O formato não é documentado: a estrutura usada aqui veio de engenharia reversa publicada em
+[coelhobugado/whatsapp-figurinhas-com-som](https://github.com/coelhobugado/whatsapp-figurinhas-com-som) (MIT). Então:
+
+- quem recebe precisa de um WhatsApp que já tenha o recurso; senão, vê a figurinha sem som;
+- uma atualização do WhatsApp pode mudar o formato; se o envio falhar, o bot manda a figurinha e o áudio separados.
+
+Limites: som de até 10 s (Ogg/Opus mono 48 kHz), figurinha animada até 500 KB e parada até 100 KB. O bot vai diminuindo a qualidade sozinho até caber.
+
+## Testes
+
+```
+npm test
+```
+
+Testa as conversões, o formato da figurinha com som e conversas simuladas, tudo sem precisar do WhatsApp. Também serve pra conferir se o ffmpeg da sua máquina tem o que precisa.
+
+## Configuração
+
+Tudo no `config.js`: prefixo, dono, nome do pacote/autor, regras de grupo e privado, limites e figurinha automática no privado (desligada por padrão).
+Para ver os logs internos da Baileys: `LOG_BAILEYS=info npm start`.

@@ -144,8 +144,9 @@ await caso('menu: !fig e !figaudio no topo, tempo explicado, sem setas', async (
   const linhas = m.split('\n');
   assert.match(linhas[2], /\*!fig\*/);
   assert.match(linhas[3], /\*!figaudio\*/);
-  assert.match(m, /!fig 20s/);
-  assert.match(m, /até 60s/);
+  assert.match(m, /manda uma foto ou vídeo e escreve \*!fig\* na legenda/);
+  assert.match(m, /!fig 20s - pega 20 segundos/);
+  assert.match(m, /o máximo \(60s\)/);
   assert.doesNotMatch(m, /[↳→—`]/);
 });
 

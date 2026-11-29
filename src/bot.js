@@ -45,22 +45,26 @@ export function menu(p = '!', { maximo = 60 } = {}) {
   return [
     '🤖 *Bot de figurinhas*',
     '',
-    `*${p}fig* - faz figurinha de foto, vídeo ou gif`,
-    `*${p}figaudio* - figurinha com som, manda num vídeo 🔊`,
+    `*${p}fig* - figurinha normal`,
+    `*${p}figaudio* - figurinha com som 🔊`,
     '',
-    'é só mandar a mídia com o comando na legenda, ou responder a mensagem com ele',
+    '*como usar:*',
+    `manda uma foto ou vídeo e escreve *${p}fig* na legenda 📸`,
+    `ou responde uma foto/vídeo que já tá na conversa com *${p}fig*`,
+    '',
+    `pra figurinha com som é igual, só que manda um *vídeo* com *${p}figaudio*`,
     '',
     '*no vídeo dá pra escolher o tempo:*',
-    `${p}fig 20s`,
-    `${p}fig 1:30-1:45`,
-    `${p}fig max (até ${maximo}s)`,
+    `${p}fig 20s - pega 20 segundos`,
+    `${p}fig 1:30-1:45 - pega só esse pedaço`,
+    `${p}fig max - o máximo (${maximo}s)`,
     '',
     '*outros:*',
-    `${p}fig redondo`,
-    `${p}fig texto em cima | texto embaixo`,
-    `${p}ttp oi (figurinha de texto)`,
-    `${p}attp oi (texto colorido)`,
-    `${p}toimg (figurinha vira foto)`,
+    `${p}fig redondo - figurinha redonda`,
+    `${p}fig bom dia - escreve na figurinha`,
+    `${p}ttp oi - figurinha só de texto`,
+    `${p}attp oi - texto colorido`,
+    `${p}toimg - responde uma figurinha pra virar foto`,
   ].join('\n');
 }
 
@@ -400,7 +404,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
       guardarPendente(ctx, { audio, opcoes });
       return responder(ctx, `agora manda a foto, vídeo ou figurinha 🖼️ (tem ${tempoEspera()}, ou ${p}cancelar)`);
     }
-    return responder(ctx, `manda um vídeo com ${p}figaudio na legenda 🔊\nou manda ${p}figaudio numa foto e depois o áudio`);
+    return responder(ctx, `tem que mandar um vídeo junto 🎬 escreve ${p}figaudio na legenda dele\nou responde um vídeo da conversa com ${p}figaudio`);
   }
 
   // ------------------------------------------------------------ outros comandos
@@ -437,7 +441,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
       case 'fig': {
         const midia = acharMidia(ctx.content) ?? acharMidia(ctx.citada);
         if (!midia || midia.tipo === 'audio') {
-          return responder(ctx, `manda uma foto ou vídeo com ${p}fig na legenda, ou responde a mensagem com ${p}fig`);
+          return responder(ctx, `tem que mandar uma foto ou vídeo junto 📸 escreve ${p}fig na legenda dela\nou responde uma foto/vídeo da conversa com ${p}fig`);
         }
         return fig(ctx, midia, lerOpcoes(args, { video: temTempo(midia) }));
       }

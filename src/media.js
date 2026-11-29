@@ -10,7 +10,7 @@ import { isAnimatedWebp } from './exif.js';
 export const LIMITE_ESTATICA = 100 * 1024;
 export const LIMITE_ANIMADA = 500 * 1024;
 
-export const MODOS = ['inteiro', 'cortar', 'redondo', 'esticar'];
+export const MODOS = ['auto', 'transparente', 'cortar', 'redondo', 'esticar'];
 const TRANSPARENTE = { r: 0, g: 0, b: 0, alpha: 0 };
 
 /** Cria uma pasta temporária, roda `fn(pasta)` e apaga a pasta no final. */
@@ -49,19 +49,65 @@ async function webpParada(png) {
     .toBuffer();
 }
 
-/** Foto (ou figurinha parada) -> figurinha parada 512x512. */
-export async function imagemParaFigurinha(buf, { modo = 'inteiro', texto = '' } = {}) {
-  const fit = { inteiro: 'contain', cortar: 'cover', redondo: 'cover', esticar: 'fill' }[modo] ?? 'contain';
-  let png = await sharp(buf, { animated: false })
-    .rotate()
-    .resize(512, 512, {
-      fit,
-      position: fit === 'cover' ? sharp.strategy.attention : 'centre',
-      background: TRANSPARENTE,
-    })
+/** Corta bordas lisas (barras pretas, margens brancas) sem mexer no resto. */
+async function tirarBordas(buf) {
+  try {
+    const { data, info } = await sharp(buf).trim({ threshold: 18 }).png().toBuffer({ resolveWithObject: true });
+    const orig = await sharp(buf).metadata();
+    // Só aceita se sobrou um pedaço razoável (evita "cortar" imagem que é quase toda de uma cor).
+    if (info.width * info.height >= 0.35 * orig.width * orig.height && info.width >= 32 && info.height >= 32) return data;
+  } catch {}
+  return buf;
+}
+
+/** true se a imagem tem partes transparentes de verdade (PNG recortado, figurinha...). */
+async function temTransparencia(buf) {
+  const meta = await sharp(buf).metadata();
+  if (!meta.hasAlpha) return false;
+  const { channels } = await sharp(buf).stats();
+  return channels[3].min < 250;
+}
+
+/**
+ * Modo padrão: imagem inteira no centro, sem cortar nem esticar, e a sobra do quadrado
+ * preenchida com a própria imagem desfocada. Se a imagem já tem fundo transparente, mantém transparente.
+ */
+async function quadradoCheio(buf) {
+  if (await temTransparencia(buf)) {
+    return sharp(buf).resize(512, 512, { fit: 'contain', background: TRANSPARENTE }).ensureAlpha().png().toBuffer();
+  }
+  const { width, height } = await sharp(buf).metadata();
+  if (Math.abs(width / height - 1) < 0.02) return sharp(buf).resize(512, 512, { fit: 'fill' }).ensureAlpha().png().toBuffer();
+  const fundo = await sharp(buf)
+    .resize(512, 512, { fit: 'cover' })
+    .blur(18)
+    .modulate({ brightness: 0.8 })
+    .png()
+    .toBuffer();
+  const frente = await sharp(buf).resize(512, 512, { fit: 'inside', kernel: 'lanczos3' }).png().toBuffer();
+  const m = await sharp(frente).metadata();
+  return sharp(fundo)
+    .composite([{ input: frente, left: Math.round((512 - m.width) / 2), top: Math.round((512 - m.height) / 2) }])
     .ensureAlpha()
     .png()
     .toBuffer();
+}
+
+/** Foto (ou figurinha parada) -> figurinha parada 512x512. */
+export async function imagemParaFigurinha(buf, { modo = 'auto', texto = '' } = {}) {
+  let img = await sharp(buf, { animated: false }).rotate().png().toBuffer();
+  if (modo === 'auto' || modo === 'transparente') img = await tirarBordas(img);
+
+  let png;
+  if (modo === 'auto') png = await quadradoCheio(img);
+  else {
+    const fit = { transparente: 'contain', cortar: 'cover', redondo: 'cover', esticar: 'fill' }[modo] ?? 'contain';
+    png = await sharp(img)
+      .resize(512, 512, { fit, position: fit === 'cover' ? sharp.strategy.attention : 'centre', background: TRANSPARENTE })
+      .ensureAlpha()
+      .png()
+      .toBuffer();
+  }
 
   const camadas = [];
   if (modo === 'redondo') camadas.push({ input: circuloSvg, blend: 'dest-in' });
@@ -72,15 +118,44 @@ export async function imagemParaFigurinha(buf, { modo = 'inteiro', texto = '' } 
 
 // ---------------------------------------------------------------- figurinha animada
 
-function filtroVisual(modo) {
+/**
+ * Filtro do vídeo até virar [v0] em 512x512 RGBA. `corte` tira barras pretas antes.
+ * Modo padrão (auto): vídeo inteiro no centro e a sobra preenchida com o próprio vídeo desfocado.
+ */
+function filtroVisual(modo, fps, corte) {
+  const ini = `[0:v]fps=${fps}${corte ? `,crop=${corte}` : ''}`;
   switch (modo) {
     case 'cortar':
     case 'redondo':
-      return 'scale=512:512:force_original_aspect_ratio=increase:flags=lanczos,crop=512:512,format=rgba';
+      return `${ini},scale=512:512:force_original_aspect_ratio=increase:flags=lanczos,crop=512:512,format=rgba[v0]`;
     case 'esticar':
-      return 'scale=512:512:flags=lanczos,format=rgba';
+      return `${ini},scale=512:512:flags=lanczos,format=rgba[v0]`;
+    case 'transparente':
+      return `${ini},scale=512:512:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0[v0]`;
     default:
-      return 'scale=512:512:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0';
+      return [
+        `${ini},split=2[a][b]`,
+        '[a]scale=512:512:force_original_aspect_ratio=increase,crop=512:512,boxblur=20:2,eq=brightness=-0.08[fundo]',
+        '[b]scale=512:512:force_original_aspect_ratio=decrease:flags=lanczos[frente]',
+        '[fundo][frente]overlay=(W-w)/2:(H-h)/2,format=rgba[v0]',
+      ].join(';');
+  }
+}
+
+/** Acha barras pretas fixas no vídeo (letterbox). Devolve "w:h:x:y" ou null. */
+async function detectarBarras(entrada, inicio, info) {
+  if (!info.width || !info.height) return null;
+  try {
+    const log = await ffmpeg(['-ss', inicio.toFixed(3), '-t', '4', '-i', entrada, '-vf', 'fps=4,cropdetect=24:2:0', '-an', '-f', 'null', '-']);
+    const todos = [...log.matchAll(/crop=(\d+):(\d+):(\d+):(\d+)/g)];
+    if (!todos.length) return null;
+    const [, w, h, x, y] = todos.at(-1).map(Number);
+    const area = (w * h) / (info.width * info.height);
+    // Só corta se tirar algo visível e sobrar a maior parte do vídeo.
+    if (area > 0.96 || area < 0.45 || w < 64 || h < 64) return null;
+    return `${w}:${h}:${x}:${y}`;
+  } catch {
+    return null;
   }
 }
 
@@ -95,6 +170,8 @@ const TENTATIVAS = [
   { fps: 8, q: 20, lado: 384 },
   { fps: 8, q: 12, lado: 352 },
   { fps: 6, q: 10, lado: 320 },
+  { fps: 6, q: 8, lado: 288 },
+  { fps: 5, q: 6, lado: 256 },
 ];
 
 /** Degrau inicial conforme a duração (vídeo longo já começa mais leve, pra não perder tempo). */
@@ -116,7 +193,7 @@ export function limiteAnimada(segundos, kbLonga = 1000) {
  * Vai baixando qualidade/fps/tamanho até caber; se nem assim couber, encurta.
  * Devolve { webp, inicio, duracao } com o trecho realmente usado.
  */
-export async function videoParaFigurinha(entrada, dir, { modo = 'inteiro', texto = '', inicio = 0, duracao, maxSeg = 60, padraoSeg = 10, kbLonga = 1000, limite } = {}) {
+export async function videoParaFigurinha(entrada, dir, { modo = 'auto', texto = '', inicio = 0, duracao, maxSeg = 60, padraoSeg = 10, kbLonga = 1000, limite } = {}) {
   const info = await probe(entrada);
   if (!info.hasVideo) throw new Error('SEM_VIDEO');
   const total = info.duration || padraoSeg;
@@ -127,6 +204,7 @@ export async function videoParaFigurinha(entrada, dir, { modo = 'inteiro', texto
     dur = Math.min(duracao ?? padraoSeg, maxSeg, total);
   }
   limite ??= limiteAnimada(dur, kbLonga);
+  const corte = modo === 'auto' || modo === 'transparente' ? await detectarBarras(entrada, ini, info) : null;
 
   const mascara = path.join(dir, 'mascara.png');
   const legenda = path.join(dir, 'legenda.png');
@@ -146,7 +224,7 @@ export async function videoParaFigurinha(entrada, dir, { modo = 'inteiro', texto
       args.push('-loop', '1', '-framerate', String(fps), '-t', segundos.toFixed(3), '-i', legenda);
       extra.legenda = n++;
     }
-    const partes = [`[0:v]fps=${fps},${filtroVisual(modo)}[v0]`];
+    const partes = [filtroVisual(modo, fps, corte)];
     let atual = 'v0';
     if (extra.mascara !== undefined) {
       partes.push(`[${extra.mascara}:v]format=gray[m]`, `[${atual}][m]alphamerge[v1]`);
@@ -157,7 +235,11 @@ export async function videoParaFigurinha(entrada, dir, { modo = 'inteiro', texto
       atual = 'v2';
     }
     if (lado < 512) {
-      partes.push(`[${atual}]scale=${lado}:${lado},pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0[v3]`);
+      // Pra caber no limite: no modo transparente encolhe com borda; nos outros, baixa a resolução
+      // e volta pra 512 (fica um pouco menos nítido, mas o quadrado continua cheio).
+      partes.push(modo === 'transparente'
+        ? `[${atual}]scale=${lado}:${lado},pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0[v3]`
+        : `[${atual}]scale=${lado}:${lado},scale=512:512:flags=bicubic[v3]`);
       atual = 'v3';
     }
     args.push(

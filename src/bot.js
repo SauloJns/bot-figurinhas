@@ -34,8 +34,9 @@ const COMANDOS = {
 const APELIDOS = new Map(Object.entries(COMANDOS).flatMap(([nome, lista]) => lista.map((a) => [a, nome])));
 
 const PALAVRAS_MODO = {
-  inteiro: 'inteiro', inteira: 'inteiro', normal: 'inteiro',
-  cortar: 'cortar', cortado: 'cortar', cortada: 'cortar', quadrado: 'cortar', quadrada: 'cortar',
+  normal: 'auto', quadrado: 'auto', quadrada: 'auto',
+  transparente: 'transparente', inteiro: 'transparente', inteira: 'transparente',
+  cortar: 'cortar', cortado: 'cortar', cortada: 'cortar', zoom: 'cortar',
   redondo: 'redondo', redonda: 'redondo', circulo: 'redondo', 'círculo': 'redondo', bola: 'redondo',
   esticar: 'esticar', esticado: 'esticar', esticada: 'esticar',
 };
@@ -62,6 +63,7 @@ export function menu(p = '!', { maximo = 60 } = {}) {
     '',
     '*outros:*',
     `${p}fig redondo - figurinha redonda`,
+    `${p}fig transparente - sem o fundo desfocado`,
     `${p}fig bom dia - escreve na figurinha`,
     `${p}ttp oi - figurinha só de texto`,
     `${p}attp oi - texto colorido`,
@@ -130,7 +132,7 @@ export function lerTempo(s) {
  * O resto vira legenda.
  */
 export function lerOpcoes(args, { video = false } = {}) {
-  let modo = 'inteiro';
+  let modo = 'auto';
   let inicio;
   let duracao;
   const resto = [];
@@ -577,7 +579,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
     if (!ehComando && !grupo && !key.fromMe && config.figAutomaticaNoPrivado) {
       const midia = acharMidia(content);
       if (midia && ['imagem', 'video', 'gif'].includes(midia.tipo)) {
-        return enfileirar(ctx, () => fig(ctx, midia, { modo: 'inteiro', trecho: null, texto: '' }));
+        return enfileirar(ctx, () => fig(ctx, midia, { modo: 'auto', trecho: null, texto: '' }));
       }
       return;
     }

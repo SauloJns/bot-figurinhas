@@ -72,6 +72,45 @@ await withTemp(async (dir) => {
     });
   }
 
+  // Formatos difíceis: larga, alta, com barras pretas, PNG recortado.
+  const larga = await sharp(foto).resize(1600, 400, { fit: 'fill' }).jpeg().toBuffer();
+  const alta = await sharp(foto).resize(400, 1400, { fit: 'fill' }).jpeg().toBuffer();
+  const comBarras = await sharp(await sharp(foto).resize(800, 450).toBuffer())
+    .extend({ top: 300, bottom: 300, background: '#000000' }).jpeg().toBuffer(); // tipo print de vídeo
+  const recortada = await sharp({ create: { width: 600, height: 300, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+    .composite([{ input: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="300"><ellipse cx="300" cy="150" rx="280" ry="130" fill="#e33"/></svg>') }])
+    .png().toBuffer();
+
+  await caso('foto larga: quadrado cheio, imagem inteira no meio e fundo desfocado', async () => {
+    const webp = await imagemParaFigurinha(larga);
+    await salvar('auto_larga.webp', webp);
+    const { channels } = await sharp(webp).stats();
+    assert.ok(!channels[3] || channels[3].min >= 250, 'não deveria ter transparência');
+    return confereWebp(webp, { animada: false });
+  });
+  await caso('foto alta: quadrado cheio', async () => {
+    const webp = await imagemParaFigurinha(alta);
+    await salvar('auto_alta.webp', webp);
+    const a = (await sharp(webp).stats()).channels[3];
+    assert.ok(!a || a.min >= 250);
+    return confereWebp(webp, { animada: false });
+  });
+  await caso('barras pretas são cortadas antes (a imagem fica maior)', async () => {
+    const webp = await imagemParaFigurinha(comBarras, { modo: 'transparente' });
+    await salvar('transparente_barras.webp', webp);
+    // sem as barras, a imagem 16:9 ocupa 512x288: a faixa visível tem ~288 px de altura
+    const { data, info } = await sharp(webp).extractChannel(3).raw().toBuffer({ resolveWithObject: true });
+    let linhas = 0;
+    for (let y = 0; y < info.height; y++) if (data[y * info.width + 256] > 0) linhas++;
+    assert.ok(linhas > 270 && linhas < 300, `altura visível ${linhas}`);
+    await salvar('auto_barras.webp', await imagemParaFigurinha(comBarras));
+  });
+  await caso('PNG recortado mantém o fundo transparente', async () => {
+    const webp = await imagemParaFigurinha(recortada);
+    await salvar('auto_recortada.webp', webp);
+    assert.ok((await sharp(webp).stats()).channels[3].min < 10, 'deveria continuar transparente');
+  });
+
   await caso('foto -> figurinha com legenda em cima | embaixo', async () => {
     const webp = await imagemParaFigurinha(fotoBuf, { modo: 'cortar', texto: 'quando o bot | funciona de primeira' });
     await salvar('foto_legenda.webp', webp);
@@ -92,6 +131,20 @@ await withTemp(async (dir) => {
     assert.equal(r.inicio, 3);
     assert.ok(Math.abs(r.duracao - 3) < 0.01);
     await salvar('video_trecho.webp', r.webp);
+    return confereWebp(r.webp, { animada: true });
+  });
+
+  const videoBarras = path.join(dir, 'barras.mp4');
+  await ffmpeg(['-f', 'lavfi', '-i', 'testsrc=s=640x360:r=25:d=4', '-vf', 'pad=640:640:0:140:black',
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', videoBarras]);
+  await caso('vídeo com barras pretas: tira as barras e preenche o quadrado', async () => {
+    const r = await withTemp((d) => videoParaFigurinha(videoBarras, d, {}));
+    await salvar('video_barras.webp', r.webp);
+    const quadro = await sharp(r.webp, { page: 10 }).raw().toBuffer({ resolveWithObject: true });
+    // no meio da borda de cima não pode ser preto puro (seria a barra) nem transparente
+    const i = (5 * 512 + 256) * 4;
+    const [R, G, B, A] = quadro.data.subarray(i, i + 4);
+    assert.ok(A > 250 && R + G + B > 60, `pixel ${[R, G, B, A]}`);
     return confereWebp(r.webp, { animada: true });
   });
 

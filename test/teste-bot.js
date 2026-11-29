@@ -133,9 +133,9 @@ await caso('lerOpcoes: formatos de tempo', async () => {
   assert.equal(lerOpcoes(['max'], v).trecho.duracao, Infinity);
   assert.deepEqual(lerOpcoes(['redondo', '15s', 'kkkk', 'bom'], v), { modo: 'redondo', trecho: { inicio: 0, duracao: 15 }, texto: 'kkkk bom' });
   // em foto, número é legenda
-  assert.deepEqual(lerOpcoes(['20'], { video: false }), { modo: 'inteiro', trecho: null, texto: '20' });
+  assert.deepEqual(lerOpcoes(['20'], { video: false }), { modo: 'auto', trecho: null, texto: '20' });
   // depois que a legenda começa, tudo é legenda
-  assert.deepEqual(lerOpcoes(['bom', 'redondo', '20s'], v), { modo: 'inteiro', trecho: null, texto: 'bom redondo 20s' });
+  assert.deepEqual(lerOpcoes(['bom', 'redondo', '20s'], v), { modo: 'auto', trecho: null, texto: 'bom redondo 20s' });
   assert.equal(lerOpcoes(['0s'], v).texto, '0s');
 });
 

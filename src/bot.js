@@ -98,6 +98,8 @@ export function menu(p = '!', { maximo = 60 } = {}) {
     `${p}figvideo reverso - passa de trás pra frente`,
     `${p}figvideo acelerado - 2x mais rápido`,
     `${p}figvideo lento - câmera lenta`,
+    `no ${p}figaudio também, e o som vai junto:`,
+    `${p}figaudio reverso - vídeo e som de trás pra frente`,
     '',
     `dá pra usar vários juntos: ${p}fig pb tremer`,
     `e o texto vai sempre no final: ${p}fig pb tremer bom dia`,

@@ -498,6 +498,21 @@ await caso('!figaudio lento: o som vai junto, com o dobro do tempo', async () =>
   assert.ok(Math.abs(sons[0].segundos - 4) < 0.3, `som de ${sons[0].segundos} s`);
 });
 
+await caso('!figaudio reverso: vídeo e som de trás pra frente', async () => {
+  // 2 s: 1º segundo mudo, 2º com apito. Invertido, o apito tem que vir primeiro.
+  await ffmpeg(['-f', 'lavfi', '-i', 'testsrc=s=320x240:r=25:d=2', '-f', 'lavfi', '-i', "aevalsrc='if(gte(t,1),0.8*sin(2*PI*600*t),0)':s=48000:d=2",
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', arq('apito.mp4')]);
+  ARQUIVOS.apito = await fs.readFile(arq('apito.mp4'));
+  const { bot, sons } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!figaudio reverso', midia: ['video', 'apito'] }));
+  assert.equal(sons.length, 1);
+  await fs.writeFile(arq('rev.ogg'), sons[0].ogg);
+  const volume = async (ss) => Number((await ffmpeg(['-ss', String(ss), '-t', '0.6', '-i', arq('rev.ogg'), '-af', 'volumedetect', '-f', 'null', '-']))
+    .match(/mean_volume:\s*(-?[\d.]+)/)?.[1] ?? -99);
+  const [inicio, fim] = [await volume(0.2), await volume(1.2)];
+  assert.ok(inicio > -30 && fim < -60, `início ${inicio} dB, fim ${fim} dB`);
+});
+
 await caso('!quote: print da mensagem com o nome guardado de quem mandou', async () => {
   const { bot, sock } = await novoBot();
   await bot.aoReceber(msg({ jid: GRUPO, participant: AMIGO, texto: 'oi gente', pushName: 'Carlito', fromMe: false }));

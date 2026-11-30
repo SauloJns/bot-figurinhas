@@ -88,7 +88,7 @@ export function menu(p = '!', { maximo = 60 } = {}) {
     '*efeitos* 🎨',
     'escreve o nome do efeito logo depois do comando:',
     `${p}fig pb - preto e branco`,
-    `${p}fig fritar - cores estouradas, estilo meme frito`,
+    `${p}fig fritar - cores estouradas`,
     `${p}fig espelhar - vira a imagem pro outro lado`,
     `${p}fig negativo - inverte as cores`,
     `${p}fig tremer - a figurinha fica tremendo`,

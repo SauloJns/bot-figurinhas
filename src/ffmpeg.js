@@ -1,13 +1,21 @@
 import { spawn } from 'node:child_process';
+import { Readable } from 'node:stream';
 import ffmpegStatic from 'ffmpeg-static';
 
 // Ordem: variável FFMPEG_PATH > binário do pacote ffmpeg-static > ffmpeg do sistema.
 export const FFMPEG = process.env.FFMPEG_PATH || ffmpegStatic || 'ffmpeg';
 
-/** Roda o ffmpeg e devolve o stderr (onde ele escreve as informações). */
-export function ffmpeg(args, { timeoutMs = 120_000 } = {}) {
+/**
+ * Roda o ffmpeg e devolve o stderr (onde ele escreve as informações).
+ * `entrada`: lista de Buffers mandados pelo stdin (para usar com `-i pipe:0`).
+ */
+export function ffmpeg(args, { timeoutMs = 120_000, entrada } = {}) {
   return new Promise((resolve, reject) => {
-    const proc = spawn(FFMPEG, ['-hide_banner', '-nostdin', '-y', ...args], { windowsHide: true });
+    const proc = spawn(FFMPEG, ['-hide_banner', ...(entrada ? [] : ['-nostdin']), '-y', ...args], { windowsHide: true });
+    if (entrada) {
+      proc.stdin.on('error', () => {}); // se o ffmpeg sair antes, o erro aparece pelo código de saída
+      Readable.from(entrada, { objectMode: false }).pipe(proc.stdin);
+    }
     let stderr = '';
     proc.stderr.on('data', (d) => {
       stderr += d;

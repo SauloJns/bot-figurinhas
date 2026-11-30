@@ -267,19 +267,11 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
 
   const responder = (ctx, texto) => enviar(ctx, { text: texto });
 
-  /** Reage com ⏳ na mensagem enquanto processa algo demorado; tira no final. */
+  /** Reação na mensagem do pedido ('' tira). Usada para o ⏳ de todo comando, em enfileirar. */
   async function reagir(ctx, emoji) {
     try {
       await bot.sock.sendMessage(ctx.jid, { react: { text: emoji, key: ctx.msg.key } });
     } catch {}
-  }
-  async function comAmpulheta(ctx, fn) {
-    await reagir(ctx, '⏳');
-    try {
-      return await fn();
-    } finally {
-      await reagir(ctx, '');
-    }
   }
 
   async function enviarFigurinha(ctx, webp) {
@@ -311,55 +303,55 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
       if (!isAnimatedWebp(buf)) return enviarFigurinha(ctx, await imagemParaFigurinha(buf, { modo, texto }));
       return enviarFigurinha(ctx, texto ? await animadaComLegenda(buf, texto) : buf);
     }
-    return comAmpulheta(ctx, async () => {
-      const { webp } = await videoParaFigurinha(await arquivoDe(ctx, midia), ctx.dir, {
-        modo, texto,
-        inicio: trecho?.inicio ?? 0,
-        duracao: duracaoPedida(trecho, SEG_PADRAO),
-        maxSeg: SEG_MAXIMO, padraoSeg: SEG_PADRAO, kbLonga: KB_LONGA,
-      });
-      return enviarFigurinha(ctx, webp);
+    const { webp } = await videoParaFigurinha(await arquivoDe(ctx, midia), ctx.dir, {
+      modo, texto,
+      inicio: trecho?.inicio ?? 0,
+      duracao: duracaoPedida(trecho, SEG_PADRAO),
+      maxSeg: SEG_MAXIMO, padraoSeg: SEG_PADRAO, kbLonga: KB_LONGA,
     });
+    return enviarFigurinha(ctx, webp);
   }
 
   // ------------------------------------------------------------ !figaudio
 
-  /** Monta e envia a figurinha com som a partir de um visual e (opcionalmente) um áudio separado. */
-  async function figComSom(ctx, visual, audio, { modo, trecho, texto }) {
-    const r = await comAmpulheta(ctx, async () => {
-      const arqVis = await arquivoDe(ctx, visual);
-      let som;
-      if (audio) {
-        // Com áudio separado, o tempo pedido vale para o áudio (e por padrão ele vai inteiro, até o máximo).
-        som = await extrairSom(await arquivoDe(ctx, audio), ctx.dir, {
-          inicio: trecho?.inicio ?? 0,
-          duracao: duracaoPedida(trecho, SEG_MAXIMO),
-        });
-      }
+  /** Monta figurinha + som a partir de um visual e (opcionalmente) um áudio separado. */
+  async function montarComSom(ctx, visual, audio, { modo, trecho, texto }) {
+    const arqVis = await arquivoDe(ctx, visual);
+    let som;
+    if (audio) {
+      // Com áudio separado, o tempo pedido vale para o áudio (e por padrão ele vai inteiro, até o máximo).
+      som = await extrairSom(await arquivoDe(ctx, audio), ctx.dir, {
+        inicio: trecho?.inicio ?? 0,
+        duracao: duracaoPedida(trecho, SEG_MAXIMO),
+      });
+    }
 
-      let webp;
-      let animada = false;
-      if (visual.tipo === 'imagem') {
-        webp = await imagemParaFigurinha(await fsp.readFile(arqVis), { modo, texto });
-      } else if (visual.tipo === 'figurinha') {
-        const buf = await fsp.readFile(arqVis);
-        animada = isAnimatedWebp(buf);
-        if (!animada) webp = await imagemParaFigurinha(buf, { modo, texto });
-        else webp = texto || buf.length > limiteAnimada(som?.duracao ?? 0, KB_LONGA) ? await animadaComLegenda(buf, texto) : buf;
-      } else {
-        animada = true;
-        const v = await videoParaFigurinha(arqVis, ctx.dir, {
-          modo, texto,
-          inicio: som ? 0 : trecho?.inicio ?? 0,
-          duracao: som ? som.duracao : duracaoPedida(trecho, SEG_PADRAO),
-          maxSeg: SEG_MAXIMO, padraoSeg: SEG_PADRAO, kbLonga: KB_LONGA,
-        });
-        webp = v.webp;
-        if (!som) som = await extrairSom(arqVis, ctx.dir, { inicio: v.inicio, duracao: v.duracao });
-      }
-      return { webp, animada, som };
-    });
+    let webp;
+    let animada = false;
+    if (visual.tipo === 'imagem') {
+      webp = await imagemParaFigurinha(await fsp.readFile(arqVis), { modo, texto });
+    } else if (visual.tipo === 'figurinha') {
+      const buf = await fsp.readFile(arqVis);
+      animada = isAnimatedWebp(buf);
+      if (!animada) webp = await imagemParaFigurinha(buf, { modo, texto });
+      else webp = texto || buf.length > limiteAnimada(som?.duracao ?? 0, KB_LONGA) ? await animadaComLegenda(buf, texto) : buf;
+    } else {
+      animada = true;
+      const v = await videoParaFigurinha(arqVis, ctx.dir, {
+        modo, texto,
+        inicio: som ? 0 : trecho?.inicio ?? 0,
+        duracao: som ? som.duracao : duracaoPedida(trecho, SEG_PADRAO),
+        maxSeg: SEG_MAXIMO, padraoSeg: SEG_PADRAO, kbLonga: KB_LONGA,
+      });
+      webp = v.webp;
+      if (!som) som = await extrairSom(arqVis, ctx.dir, { inicio: v.inicio, duracao: v.duracao });
+    }
+    return { webp, animada, som };
+  }
 
+  /** Monta e envia a figurinha com som. */
+  async function figComSom(ctx, visual, audio, opcoes) {
+    const r = await montarComSom(ctx, visual, audio, opcoes);
     if (r.som.mudo) {
       await enviarFigurinha(ctx, r.webp);
       return responder(ctx, 'o som tava mudo, mandei sem som 🔇');
@@ -479,6 +471,8 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
       return Promise.resolve();
     }
     const inicio = agora();
+    // ⏳ assim que o pedido é aceito (mesmo esperando na fila); sai quando termina, deu certo ou não.
+    const ampulheta = reagir(ctx, '⏳');
     const naPasta = () =>
       withTemp(async (dir) => {
         ctx.dir = dir;
@@ -501,6 +495,10 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
         const conhecido = ERROS[err?.message];
         log.error?.(`   ✗ falhou pra ${ctx.quem}:`, conhecido ? err.message : err);
         await responder(ctx, conhecido ?? 'deu erro aqui 😕 tenta de novo').catch((e) => log.error?.('   ✗ nem consegui responder:', e?.message ?? e));
+      })
+      .finally(async () => {
+        await ampulheta;
+        await reagir(ctx, '');
       });
   }
 

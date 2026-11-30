@@ -325,17 +325,50 @@ export async function animadaComLegenda(webp, texto) {
 
 /** Figurinha -> foto (JPEG) ou vídeo MP4 (se for animada). */
 export async function figurinhaParaMidia(webp, dir) {
-  if (!isAnimatedWebp(webp)) {
+  const meta = await sharp(webp, { animated: true }).metadata();
+  const n = meta.pages ?? 1;
+  // Animada de 1 quadro só (alguns apps fazem assim) é foto, não vídeo.
+  if (!isAnimatedWebp(webp) || n <= 1) {
     const foto = await sharp(webp).flatten({ background: '#ffffff' }).jpeg({ quality: 92 }).toBuffer();
     return { tipo: 'imagem', buffer: foto };
   }
-  const gif = path.join(dir, 'a.gif');
+  // Decodifica os quadros e manda direto pro ffmpeg. (Antes passava por um GIF, que levava
+  // ~25 s numa figurinha de 10 s e ainda cortava as cores para 256.)
+  const { data, info } = await sharp(webp, { animated: true })
+    .flatten({ background: '#ffffff' })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const w = info.width;
+  const h = meta.pageHeight ?? info.height / n;
+  const tam = w * h * info.channels;
+  const quadro = (i) => data.subarray(i * tam, (i + 1) * tam);
+  const atrasos = Array.from({ length: n }, (_, i) => (meta.delay?.[i] > 0 ? meta.delay[i] : 100));
+
+  let taxa;
+  let quadros;
+  if (atrasos.every((d) => d === atrasos[0])) {
+    taxa = `1000/${atrasos[0]}`;
+    quadros = [data];
+  } else {
+    // Cada quadro com um tempo diferente: passa para uma taxa fixa repetindo quadros.
+    const fps = Math.min(30, Math.max(1, Math.round(1000 / Math.min(...atrasos))));
+    const total = atrasos.reduce((a, b) => a + b, 0);
+    quadros = [];
+    let i = 0;
+    let fim = atrasos[0];
+    for (let k = 0, saida = Math.max(1, Math.round((total * fps) / 1000)); k < saida; k++) {
+      while ((k * 1000) / fps >= fim && i < n - 1) fim += atrasos[++i];
+      quadros.push(quadro(i));
+    }
+    taxa = String(fps);
+  }
+
   const mp4 = path.join(dir, 'a.mp4');
-  await sharp(webp, { animated: true }).flatten({ background: '#ffffff' }).gif().toFile(gif);
   await ffmpeg([
-    '-i', gif, '-movflags', '+faststart', '-pix_fmt', 'yuv420p',
-    '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-crf', '23', mp4,
-  ]);
+    '-f', 'rawvideo', '-pix_fmt', info.channels === 4 ? 'rgba' : 'rgb24', '-s', `${w}x${h}`, '-framerate', taxa, '-i', 'pipe:0',
+    '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+    '-pix_fmt', 'yuv420p', '-movflags', '+faststart', mp4,
+  ], { entrada: quadros });
   return { tipo: 'video', buffer: await fs.readFile(mp4) };
 }
 

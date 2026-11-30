@@ -315,6 +315,21 @@ await caso('se o formato com som falhar, manda figurinha + áudio separados', as
   assert.equal(sock.enviados[1].conteudo.ptt, true);
 });
 
+await caso('todo comando põe ⏳ na mensagem e tira no final (foto, !toimg, !renomear, !ttp, erro)', async () => {
+  const pedidos = {
+    'foto': msg({ texto: '!fig', midia: ['imagem', 'foto'] }),
+    '!toimg': msg({ texto: '!toimg', citada: midiaMsg.figurinha('figurinha') }),
+    '!renomear': msg({ texto: '!renomear X | Y', citada: midiaMsg.figurinha('figurinha') }),
+    '!ttp': msg({ texto: '!ttp oi' }),
+    '!fig sem foto': msg({ texto: '!fig' }), // responde explicando, mas também marca
+  };
+  for (const [nome, m] of Object.entries(pedidos)) {
+    const { bot, sock } = await novoBot(); // bot novo pra não cair no anti-flood
+    await bot.aoReceber(m);
+    assert.deepEqual(sock.reacoes, ['⏳', ''], nome);
+  }
+});
+
 await caso('!toimg, !renomear, !attp e !menu', async () => {
   const { bot, sock } = await novoBot();
   await bot.aoReceber(msg({ texto: '!toimg', citada: midiaMsg.figurinha('figurinha') }));

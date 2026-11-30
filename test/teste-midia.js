@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
-import { ffmpeg, checkFfmpeg } from '../src/ffmpeg.js';
+import { ffmpeg, checkFfmpeg, probe } from '../src/ffmpeg.js';
 import {
   withTemp, imagemParaFigurinha, videoParaFigurinha, extrairSom, figurinhaParaMidia,
   ttp, attp, animadaComLegenda, LIMITE_ANIMADA, LIMITE_ESTATICA, MODOS,
@@ -11,6 +11,7 @@ import {
 import { setStickerInfo, getStickerInfo, isAnimatedWebp } from '../src/exif.js';
 import { gravarComLimite } from '../src/bot.js';
 import { Readable } from 'node:stream';
+import webpmux from 'node-webpmux';
 
 const SALVAR = process.env.SALVAR_TESTES; // pasta para guardar as figurinhas geradas (opcional)
 let falhas = 0;
@@ -287,6 +288,38 @@ await withTemp(async (dir) => {
     assert.equal(r.tipo, 'video');
     assert.equal(r.buffer.subarray(4, 8).toString(), 'ftyp');
     return `${(r.buffer.length / 1024).toFixed(0)} KB`;
+  });
+
+  // Figurinha animada feita na mão: quadros de cores diferentes com tempos diferentes.
+  const animadaCom = async (cores, delay) => {
+    const quadros = await Promise.all(cores.map((c) => sharp({ create: { width: 512, height: 512, channels: 4, background: c } }).png().toBuffer()));
+    return sharp(quadros, { join: { animated: true } }).webp({ loop: 0, delay }).toBuffer();
+  };
+
+  await caso('!toimg animada de 1 quadro só -> JPEG (não vídeo)', async () => {
+    const img = new webpmux.Image();
+    await img.load(await animadaCom(['#ff0000', '#00ff00'], [100, 100]));
+    img.frames.splice(1, 1); // sobra 1 quadro, ainda marcada como animada
+    const webp = await img.save(null);
+    assert.ok(isAnimatedWebp(webp), 'o arquivo de teste devia estar marcado como animado');
+    const r = await withTemp((d) => figurinhaParaMidia(webp, d));
+    assert.equal(r.tipo, 'imagem');
+  });
+
+  await caso('!toimg com tempos diferentes por quadro: duração e cores certas', async () => {
+    const webp = await animadaCom(['#ff0000', '#00ff00', '#0000ff'], [100, 500, 200]);
+    await withTemp(async (d) => {
+      const r = await figurinhaParaMidia(webp, d);
+      assert.equal(r.tipo, 'video');
+      const arq = path.join(d, 'saida.mp4');
+      await fs.writeFile(arq, r.buffer);
+      const dur = (await probe(arq)).duration;
+      assert.ok(Math.abs(dur - 0.8) < 0.1, `duração ${dur}`);
+      // em 0,35 s tem que estar no verde (2º quadro, de 0,1 a 0,6 s)
+      await ffmpeg(['-ss', '0.35', '-i', arq, '-frames:v', '1', path.join(d, 'q.png')]);
+      const { data } = await sharp(path.join(d, 'q.png')).extract({ left: 256, top: 256, width: 1, height: 1 }).raw().toBuffer({ resolveWithObject: true });
+      assert.ok(data[1] > 180 && data[0] < 80 && data[2] < 80, `pixel ${[...data]}`);
+    });
   });
 });
 

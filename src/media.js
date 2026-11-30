@@ -429,6 +429,94 @@ export async function animadaParaVideo(webp, dir) {
   return mov;
 }
 
+// ---------------------------------------------------------------- áudio -> figurinha
+
+/** Cartão de "áudio do zap" em degradê, com botão de play. As ondas entram por cima, no ffmpeg. */
+const CARTAO_AUDIO = Buffer.from(
+  '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512">' +
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
+    '<stop offset="0" stop-color="#ff8ac2"/><stop offset="1" stop-color="#8a6dff"/></linearGradient></defs>' +
+    '<rect x="20" y="156" width="472" height="200" rx="100" fill="url(#g)"/>' +
+    '<circle cx="118" cy="256" r="62" fill="#ffffff"/>' +
+    '<path d="M 100 222 L 100 290 L 156 256 Z" fill="#9b76ff"/>' +
+  '</svg>',
+);
+
+/**
+ * Som (arquivo) -> vídeo com transparência do cartão com as ondinhas mexendo no ritmo do som.
+ * Devolve o caminho do .mov (pra passar pelo videoParaFigurinha).
+ */
+export async function ondasDoAudio(arqSom, dir, segundos) {
+  const cartao = path.join(dir, 'cartao-audio.png');
+  await sharp(CARTAO_AUDIO).png().toFile(cartao);
+  const mov = path.join(dir, `ondas${Date.now()}.mov`);
+  const s = Math.max(0.3, segundos).toFixed(3);
+  await ffmpeg([
+    '-loop', '1', '-framerate', '15', '-t', s, '-i', cartao, '-i', arqSom,
+    '-filter_complex',
+    '[1:a]aformat=channel_layouts=mono,showwaves=s=290x120:mode=cline:rate=15:colors=white:scale=sqrt:draw=full,format=rgba[ondas];' +
+      '[0:v]format=rgba[c];[c][ondas]overlay=192:196:shortest=1,format=rgba[v]',
+    '-map', '[v]', '-t', s, '-c:v', 'qtrle', '-pix_fmt', 'argb', mov,
+  ], { timeoutMs: 300_000 });
+  return mov;
+}
+
+/** Áudio cru (PCM 16 bits mono, da voz) -> OGG no volume certo, pro figaudio. */
+export async function somDePcm(pcm, taxa, dir) {
+  const wav = path.join(dir, `voz${Date.now()}.raw`);
+  await fs.writeFile(wav, pcm);
+  const saida = path.join(dir, `voz${Date.now()}.ogg`);
+  await ffmpeg([
+    '-f', 's16le', '-ar', String(taxa), '-ac', '1', '-i', wav,
+    '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11,afade=t=in:st=0:d=0.02', '-ar', '48000', '-ac', '1',
+    '-c:a', 'libopus', '-b:a', '48k', '-f', 'ogg', saida,
+  ]);
+  const ogg = await fs.readFile(saida);
+  return { ogg, mudo: false, duracao: (await probe(saida)).duration || pcm.length / 2 / taxa };
+}
+
+// ---------------------------------------------------------------- !colagem e !gif
+
+/** Como dividir o quadrado conforme a quantidade de fotos: [colunas, linhas] (3 é especial). */
+const GRADES = { 2: [2, 1], 4: [2, 2], 5: [3, 2], 6: [3, 2], 7: [3, 3], 8: [3, 3], 9: [3, 3] };
+
+/** Várias fotos -> uma figurinha em grade (2 a 9 fotos), com cantinhos arredondados. */
+export async function colagemPng(fotos) {
+  const lista = fotos.slice(0, 9);
+  const L = 512;
+  const gap = 8;
+  let celulas;
+  if (lista.length === 3) {
+    // uma grande na esquerda e duas empilhadas na direita
+    const meia = (L - gap) / 2;
+    celulas = [[0, 0, meia, L], [meia + gap, 0, meia, meia], [meia + gap, meia + gap, meia, meia]];
+  } else {
+    const [cols, lins] = GRADES[lista.length] ?? [1, 1];
+    const cw = (L - gap * (cols - 1)) / cols;
+    const ch = (L - gap * (lins - 1)) / lins;
+    celulas = lista.map((_, i) => [(i % cols) * (cw + gap), Math.floor(i / cols) * (ch + gap), cw, ch]);
+  }
+  const camadas = await Promise.all(lista.map(async (foto, i) => {
+    const [x, y, w, h] = celulas[i].map(Math.round);
+    const canto = Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" rx="22" fill="#fff"/></svg>`);
+    const input = await sharp(foto, { animated: false }).rotate().resize(w, h, { fit: 'cover', position: sharp.strategy.attention })
+      .ensureAlpha().composite([{ input: canto, blend: 'dest-in' }]).png().toBuffer();
+    return { input, left: x, top: y };
+  }));
+  return sharp({ create: { width: L, height: L, channels: 4, background: TRANSPARENTE } }).composite(camadas).png().toBuffer();
+}
+
+/** Vídeo -> GIF do WhatsApp (MP4 sem som, que fica em loop). */
+export async function videoParaGif(entrada, dir, { inicio = 0, duracao = 30 } = {}) {
+  const mp4 = path.join(dir, `gif${Date.now()}.mp4`);
+  await ffmpeg([
+    '-ss', inicio.toFixed(3), '-t', duracao.toFixed(3), '-i', entrada, '-an',
+    '-vf', "fps='min(30,source_fps)',scale='min(480,iw)':-2:flags=lanczos",
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', mp4,
+  ], { timeoutMs: 300_000 });
+  return fs.readFile(mp4);
+}
+
 // ---------------------------------------------------------------- texto
 
 function hslHex(h, s, l) {

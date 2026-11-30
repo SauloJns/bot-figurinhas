@@ -11,7 +11,15 @@ Bot que roda no seu próprio número. Seu WhatsApp continua normal e o bot só a
 | `!fig inteira` | Imagem inteira, sem cortar, com a sobra transparente |
 | `!fig texto de cima \| texto de baixo` | Legenda estilo meme (foto, vídeo e figurinha animada) |
 | `!fig pb` · `fritar` · `espelhar` · `negativo` | Efeitos (foto, vídeo e figurinha animada). Dá pra juntar: `!fig fritar tremer` |
-| `!fig tremer` · `zoom` | Efeitos que mexem: foto vira figurinha animada |
+| `!fig tremer` · `zoom` · `glitch` | Efeitos que mexem: foto vira figurinha animada |
+| `!fig neon` | Tira o fundo e põe um contorno colorido brilhando, mudando de cor (só foto) |
+| `!fig pixel` | Estilo pixel art (foto e vídeo) |
+| `!fig rosto` | Acha o rosto e faz uma figurinha redonda só dele (só foto) |
+| `!fig desenho` | Transforma a foto em desenho, estilo anime (só foto) |
+| `!fig` respondendo um áudio | Figurinha com o som do áudio e as ondinhas mexendo no ritmo |
+| `!falar texto` | Figurinha do texto com uma voz lendo (também respondendo uma mensagem) |
+| `!colagem` | Mande de 2 a 9 fotos e depois `!colagem`: vira uma figurinha em grade |
+| `!gif` | Responda um vídeo (ou mande `!gif` + link) → volta como GIF do WhatsApp, sem som |
 | `!figvideo reverso` · `acelerado` · `lento` | De trás pra frente, 2x mais rápido, câmera lenta (no `!figaudio` o som acompanha) |
 | `!fig` + link | **Figurinha de link** do TikTok, Instagram, YouTube, X... (`!fig 0:30-0:40 link` pega só esse pedaço) |
 | `!figvideo 20s` | Os primeiros 20 segundos do vídeo (até 60 s) |
@@ -43,6 +51,11 @@ Vídeos de até 2 GB (baixados direto pro disco). Enquanto processa qualquer ped
 Quando liga pela primeira vez, o bot baixa sozinho (em segundo plano, ele já funciona enquanto isso):
 
 - **o modelo de tirar fundo** (~180 MB, para `dados/modelos`): IS-Net/DIS (Apache 2.0), na versão ONNX do projeto [rembg](https://github.com/danielgatis/rembg). Roda no seu PC: a foto não vai pra lugar nenhum. O arquivo é conferido pelo SHA-256.
+- **os modelos de rosto, desenho e voz** (~70 MB juntos, para `dados/modelos`), também conferidos pelo SHA-256:
+  detector de rosto [Ultra-Light-Fast-Generic-Face-Detector-1MB](https://github.com/Linzaer/Ultra-Light-Fast-Generic-Face-Detector-1MB) (MIT),
+  [AnimeGANv3](https://github.com/TachibanaYoshino/AnimeGANv3) estilo Hayao (o autor libera só pra uso não comercial) e
+  a voz pt-BR "edresson" do [Piper](https://github.com/rhasspy/piper) (treinada no TTS-Portuguese-Corpus, CC BY 4.0).
+  O texto vira fonemas com o [eSpeak NG](https://github.com/espeak-ng/espeak-ng) (pacote `espeak-ng`, licença GPL-3.0).
 - **o [yt-dlp](https://github.com/yt-dlp/yt-dlp)** oficial (para `dados/bin`), usado na figurinha de link. Ele é conferido pelo SHA-256 publicado no próprio release e se atualiza sozinho uma vez por dia, porque os sites mudam muito. Para o YouTube ele usa o Node que roda o bot (o yt-dlp recomenda Node 22 ou mais novo pra isso). Vídeo privado ou que pede login (comum no Instagram) não dá pra baixar.
 
 ### Onde ficam as coisas

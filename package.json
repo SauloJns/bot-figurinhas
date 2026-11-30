@@ -17,6 +17,7 @@
     "@expo-google-fonts/noto-color-emoji": "^0.4.8",
     "@expo-google-fonts/roboto": "^0.4.3",
     "@whiskeysockets/baileys": "7.0.0-rc14",
+    "espeak-ng": "^1.0.2",
     "ffmpeg-static": "^5.3.0",
     "node-webpmux": "^3.2.1",
     "onnxruntime-node": "^1.31.1",

@@ -11,6 +11,7 @@ import { checkFfmpeg } from './ffmpeg.js';
 import { criarBot } from './bot.js';
 import { prepararRecorte } from './recorte.js';
 import { criarBaixadorDeLinks } from './links.js';
+import { prepararModelo } from './modelos.js';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const hora = () => new Date().toLocaleTimeString('pt-BR');
@@ -52,6 +53,11 @@ const bot = await criarBot({ config, pastaDados, cacheGrupos, log, links });
 // enquanto isso; só o "sem fundo" e o link esperam terminar.
 prepararRecorte(path.join(pastaDados, 'modelos'), log).catch((err) => log.error('Não consegui baixar o modelo de tirar fundo:', err.message, '(tento de novo no próximo pedido)'));
 links.preparar().catch((err) => log.error('Não consegui preparar o yt-dlp:', err.message, '(tento de novo no próximo link)'));
+(async () => {
+  for (const nome of ['rosto', 'desenho', 'voz']) {
+    await prepararModelo(nome, path.join(pastaDados, 'modelos'), log).catch((err) => log.error(`Não consegui baixar o modelo de ${nome}:`, err.message, '(tento de novo quando pedirem)'));
+  }
+})();
 // Avisos internos da Baileys vão para dados/baileys.log (ajuda a descobrir problemas de conexão).
 const loggerBaileys = pino(
   { level: process.env.LOG_BAILEYS || 'warn' },

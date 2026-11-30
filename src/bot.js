@@ -10,12 +10,15 @@ import {
 import { Fila } from './fila.js';
 import {
   withTemp, imagemParaFigurinha, videoParaFigurinha, extrairSom, figurinhaParaMidia, animadaComLegenda, ttp, attp,
-  limiteAnimada, animadaDeVerdade, animadaParaVideo,
+  limiteAnimada, animadaDeVerdade, animadaParaVideo, ondasDoAudio, somDePcm, colagemPng, videoParaGif,
 } from './media.js';
 import { probe } from './ffmpeg.js';
 import { setStickerInfo, isAnimatedWebp } from './exif.js';
 import { enviarFigurinhaComSom, MARCA_SOM } from './sound-sticker.js';
-import { PALAVRAS_EFEITO, fatorTempo } from './efeitos.js';
+import { PALAVRAS_EFEITO, fatorTempo, SO_EM_FOTO } from './efeitos.js';
+import { recortarRosto } from './rosto.js';
+import { estiloDesenho } from './desenho.js';
+import { falar } from './voz.js';
 import { tirarFundo } from './recorte.js';
 import { citacaoPng } from './citacao.js';
 import { separarEmojis, baixarMistura } from './emojimix.js';
@@ -38,6 +41,9 @@ const COMANDOS = {
   salvar: ['salvar', 'save', 'guardar'],
   salvas: ['salvas', 'minhas', 'colecao', 'coleção'],
   apagar: ['apagar', 'deletar', 'excluir'],
+  falar: ['falar', 'fala', 'tts', 'diga'],
+  colagem: ['colagem', 'grade', 'mosaico'],
+  gif: ['gif'],
   menu: ['menu', 'ajuda', 'help', 'comandos'],
   cancelar: ['cancelar'],
   ativar: ['ativar'],
@@ -83,6 +89,8 @@ export function menu(p = '!', { maximo = 60 } = {}) {
     `${p}fig sem fundo - tira o fundo e deixa só a pessoa`,
     `${p}fig inteira - não corta nada da foto`,
     `${p}fig redondo - figurinha redondinha`,
+    `${p}fig rosto - recorta só o rosto, redondinho`,
+    `${p}fig desenho - vira desenho, estilo anime`,
     `${p}fig bom dia - escreve "bom dia" na figurinha`,
     '',
     '*efeitos* 🎨',
@@ -93,6 +101,9 @@ export function menu(p = '!', { maximo = 60 } = {}) {
     `${p}fig negativo - inverte as cores`,
     `${p}fig tremer - fica tremendo`,
     `${p}fig zoom - vai dando zoom no meio`,
+    `${p}fig glitch - tela bugada piscando`,
+    `${p}fig neon - contorno colorido brilhando em volta da pessoa`,
+    `${p}fig pixel - estilo videogame antigo`,
     '',
     '*efeitos de vídeo*',
     `${p}figvideo reverso - vídeo de trás pra frente`,
@@ -107,12 +118,18 @@ export function menu(p = '!', { maximo = 60 } = {}) {
     `dá pra juntar vários: ${p}fig pb tremer`,
     `e o texto sempre por último: ${p}fig pb tremer bom dia`,
     '',
+    '*áudio e voz* 🎤',
+    `${p}fig - responde um áudio e ele vira figurinha com som`,
+    `${p}falar bom dia - figurinha com uma voz lendo o texto`,
+    '',
     '*mais coisinhas* 💬',
     `${p}quote - responde uma mensagem e ela vira print`,
     `${p}emojimix 😂+🔥 - junta dois emojis num só`,
     `${p}ttp oi - figurinha só de texto`,
     `${p}attp oi - texto piscando colorido`,
     `${p}toimg - responde uma figurinha e ela vira foto`,
+    `${p}gif - responde um vídeo e ele volta como gif`,
+    `${p}colagem - manda de 2 a 9 fotos e depois escreve isso`,
     '',
     '*suas favoritas* ⭐',
     `${p}salvar nome - responde uma figurinha pra guardar`,
@@ -310,7 +327,10 @@ export async function criarBot({
     DEMOROU: 'demorou demais e eu desisti 😕 tenta de novo (se for vídeo, tenta um pedaço menor)',
     SEM_OBJETO: 'não consegui separar o fundo dessa 😕 tenta uma foto com a pessoa ou o objeto mais destacado',
     RECORTE_FALHOU: 'o recortador ainda não tá pronto (ele se baixa sozinho na primeira vez) 😕 tenta de novo daqui a pouco',
-    SO_FOTO: 'tirar o fundo só funciona em foto ou figurinha parada 📸',
+    SO_FOTO: 'sem fundo, neon, desenho e rosto só funcionam em foto ou figurinha parada 📸',
+    SEM_ROSTO: 'não achei nenhum rosto nessa foto 😕',
+    MODELO_FALHOU: 'essa função ainda tá se preparando (ela se baixa sozinha na primeira vez) 😕 tenta de novo daqui a pouco',
+    SEM_TEXTO: 'não achei nada pra falar nesse texto 😕',
     SEM_MISTURA: 'esses dois não têm mistura no Emoji Kitchen 😕 tenta outros',
     LINK_INVALIDO: 'esse link não dá 😕',
     LINK_PRIVADO: 'esse vídeo é privado ou pede login, não consigo baixar 🔒',
@@ -437,8 +457,34 @@ export async function criarBot({
     }
   }
 
-  /** Foto ou figurinha parada -> figurinha (sem fundo, efeitos e legenda). */
-  async function figDeImagem(buf, { modo, texto, efeitos, semFundo, contorno = true }) {
+  /** Roda um modelo de IA; "não achei rosto" passa, o resto vira MODELO_FALHOU (e vai pro log). */
+  async function comModelo(nome, fn) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (['SEM_ROSTO', 'SEM_TEXTO'].includes(err.message)) throw err;
+      log.error?.(`[${nome}]`, err?.message ?? err);
+      throw new Error('MODELO_FALHOU');
+    }
+  }
+
+  /** Efeitos que só funcionam em foto: se pediu num vídeo, avisa. */
+  const pediuSoFoto = ({ semFundo, efeitos }) => semFundo || [...(efeitos ?? [])].some((e) => SO_EM_FOTO.has(e));
+
+  /** Foto ou figurinha parada -> figurinha. Ordem: rosto, desenho, sem fundo/neon, efeitos e legenda. */
+  async function figDeImagem(buf, opcoes) {
+    let { modo, semFundo, contorno = true } = opcoes;
+    const { texto } = opcoes;
+    const efeitos = opcoes.efeitos ?? new Set();
+    if (efeitos.has('rosto')) {
+      buf = await comModelo('rosto', () => recortarRosto(buf, { pasta: pastaModelos, log }));
+      if (modo === 'auto' && !semFundo && !efeitos.has('neon')) modo = 'redondo';
+    }
+    if (efeitos.has('desenho')) buf = await comModelo('desenho', () => estiloDesenho(buf, { pasta: pastaModelos, log }));
+    if (efeitos.has('neon')) {
+      semFundo = true; // o neon contorna a pessoa: precisa tirar o fundo
+      contorno = false;
+    }
     if (!semFundo) return imagemParaFigurinha(buf, { modo, texto, efeitos });
     const png = await recortarFundo(buf, contorno);
     return imagemParaFigurinha(png, { modo: modo === 'auto' ? 'inteiro' : modo, texto, efeitos });
@@ -455,15 +501,16 @@ export async function criarBot({
   }
 
   async function fig(ctx, midia, opcoes) {
-    const { modo, trecho, texto, efeitos, semFundo } = opcoes;
+    const { modo, trecho, texto, efeitos } = opcoes;
     if (midia.tipo === 'imagem') return enviarFigurinha(ctx, await figDeImagem(await bufferDe(ctx, midia), opcoes));
     if (midia.tipo === 'figurinha') {
       const buf = await bufferDe(ctx, midia);
       if (!(await animadaDeVerdade(buf))) return enviarFigurinha(ctx, await figDeImagem(buf, opcoes));
-      if (semFundo) throw new Error('SO_FOTO');
+      if (pediuSoFoto(opcoes)) throw new Error('SO_FOTO');
       return enviarFigurinha(ctx, await figDeAnimada(ctx, buf, opcoes));
     }
-    if (semFundo) throw new Error('SO_FOTO');
+    if (midia.tipo === 'audio') return figComSom(ctx, midia, null, opcoes);
+    if (pediuSoFoto(opcoes)) throw new Error('SO_FOTO');
     const { webp } = await videoParaFigurinha(await arquivoDe(ctx, midia), ctx.dir, {
       modo, texto, efeitos,
       inicio: trecho?.inicio ?? 0,
@@ -573,9 +620,28 @@ export async function criarBot({
 
   /** Monta figurinha + som a partir de um visual e (opcionalmente) um áudio separado. */
   async function montarComSom(ctx, visual, audio, opcoes) {
-    const { modo, trecho, texto, efeitos, semFundo } = opcoes;
+    const { modo, trecho, texto, efeitos } = opcoes;
     const fator = fatorTempo(efeitos ?? new Set());
     const arqVis = await arquivoDe(ctx, visual);
+
+    // Só um áudio: vira o cartãozinho de áudio com as ondas mexendo no ritmo do som.
+    if (visual.tipo === 'audio') {
+      const som = await extrairSom(arqVis, ctx.dir, {
+        inicio: trecho?.inicio ?? 0,
+        duracao: Math.min(trecho?.duracao ?? SEG_MAXIMO, SEG_MAXIMO / fator),
+        efeitos,
+      });
+      const arqSom = path.join(ctx.dir, 'som-ondas.ogg');
+      await fsp.writeFile(arqSom, som.ogg);
+      // as ondas já saem do som com o efeito; no vídeo só entram os efeitos de imagem
+      const deImagem = new Set([...(efeitos ?? [])].filter((e) => !['reverso', 'acelerado', 'lento', ...SO_EM_FOTO].includes(e)));
+      const { webp } = await videoParaFigurinha(await ondasDoAudio(arqSom, ctx.dir, som.duracao), ctx.dir, {
+        modo: 'esticar', texto, efeitos: deImagem, duracao: som.duracao,
+        maxSeg: SEG_MAXIMO, padraoSeg: SEG_PADRAO, kbLonga: KB_LONGA,
+      });
+      return { webp, animada: true, som };
+    }
+
     let som;
     if (audio) {
       // Com áudio separado, o tempo pedido vale para o áudio (e por padrão ele vai inteiro, até o máximo).
@@ -598,13 +664,13 @@ export async function criarBot({
         webp = await figDeImagem(buf, opcoes);
         animada = await animadaDeVerdade(webp);
       } else {
-        if (semFundo) throw new Error('SO_FOTO');
+        if (pediuSoFoto(opcoes)) throw new Error('SO_FOTO');
         animada = true;
         if (efeitos?.size) webp = await figDeAnimada(ctx, buf, opcoes);
         else webp = texto || buf.length > limiteAnimada(som?.duracao ?? 0, KB_LONGA) ? await animadaComLegenda(buf, texto) : buf;
       }
     } else {
-      if (semFundo) throw new Error('SO_FOTO');
+      if (pediuSoFoto(opcoes)) throw new Error('SO_FOTO');
       animada = true;
       const v = await videoParaFigurinha(arqVis, ctx.dir, {
         modo, texto, efeitos,
@@ -621,7 +687,11 @@ export async function criarBot({
 
   /** Monta e envia a figurinha com som. */
   async function figComSom(ctx, visual, audio, opcoes) {
-    const r = await montarComSom(ctx, visual, audio, opcoes);
+    return enviarComSom(ctx, await montarComSom(ctx, visual, audio, opcoes));
+  }
+
+  /** Envia { webp, animada, som } como figurinha com som (ou separado, se o formato falhar). */
+  async function enviarComSom(ctx, r) {
     if (r.som.mudo) {
       await enviarFigurinha(ctx, r.webp);
       return responder(ctx, 'o som tava mudo, mandei sem som 🔇');
@@ -791,6 +861,55 @@ export async function criarBot({
     return enviarFigurinha(ctx, await imagemParaFigurinha(png, { modo: 'inteiro' }));
   }
 
+  // ------------------------------------------------------------ !falar, !colagem, !gif
+
+  async function falarCmd(ctx, args) {
+    const frase = (args.join(' ') || textoDe(ctx.citada)).trim().slice(0, 300);
+    if (!frase) return responder(ctx, `escreve o que é pra falar, tipo ${p}falar bom dia grupo`);
+    const voz = await comModelo('voz', () => falar(frase, { pasta: pastaModelos, log }));
+    const som = await somDePcm(voz.pcm, voz.taxa, ctx.dir);
+    return enviarComSom(ctx, { webp: await ttp(frase.slice(0, 120)), animada: false, som });
+  }
+
+  async function colagem(ctx, args) {
+    const propria = acharMidia(ctx.content);
+    let midias = [];
+    if (propria) {
+      const album = await irmaosDoAlbum(ctx);
+      midias = album.length ? album : [propria];
+    }
+    if (midias.length < 2) midias = [...pegarRecentes(ctx), ...midias];
+    const fotos = midias.filter((m) => m.tipo === 'imagem' || m.tipo === 'figurinha');
+    if (fotos.length < 2) return responder(ctx, `manda de 2 a 9 fotos e depois escreve ${p}colagem`);
+    const png = await colagemPng(await Promise.all(fotos.slice(0, 9).map((m) => bufferDe(ctx, m))));
+    await enviarFigurinha(ctx, await imagemParaFigurinha(png, { modo: 'inteiro', texto: args.join(' ').slice(0, 80) }));
+    if (fotos.length > 9) await responder(ctx, 'usei as 9 primeiras (é o máximo numa colagem)');
+  }
+
+  async function gif(ctx, args) {
+    let midia = acharMidia(ctx.content) ?? acharMidia(ctx.citada);
+    let opcoes = lerOpcoes(args, { video: true });
+    if (!midia) {
+      const link = acharLink(args.join(' ')) ?? acharLink(textoDe(ctx.citada));
+      if (!link) return responder(ctx, `responde um vídeo com ${p}gif (ou manda ${p}gif e o link)`);
+      opcoes = lerOpcoes(args.filter((a) => !a.includes(link)), { video: true });
+      const r = await midiaDoLink(ctx, link, opcoes, 30);
+      midia = r.midia;
+      opcoes = { ...opcoes, trecho: r.trecho };
+    }
+    if (midia.tipo === 'figurinha') {
+      const buf = await bufferDe(ctx, midia);
+      if (!(await animadaDeVerdade(buf))) return responder(ctx, `essa figurinha é parada. pra virar foto, usa ${p}toimg`);
+      return enviar(ctx, { video: (await figurinhaParaMidia(buf, ctx.dir)).buffer, gifPlayback: true });
+    }
+    if (!['video', 'gif'].includes(midia.tipo)) return responder(ctx, `o ${p}gif é pra vídeo 🎬`);
+    const mp4 = await videoParaGif(await arquivoDe(ctx, midia), ctx.dir, {
+      inicio: opcoes.trecho?.inicio ?? 0,
+      duracao: Math.min(opcoes.trecho?.duracao ?? 30, SEG_MAXIMO),
+    });
+    return enviar(ctx, { video: mp4, gifPlayback: true });
+  }
+
   async function texto(ctx, args, animado) {
     const t = (args.join(' ') || textoDe(ctx.citada)).trim().slice(0, 80);
     if (!t) return responder(ctx, `escreve o texto depois, tipo ${p}${animado ? 'attp sextou' : 'ttp bom dia'}`);
@@ -806,6 +925,8 @@ export async function criarBot({
         // !fig e !figvideo fazem a mesma coisa; o nome separado é só pra ficar claro no menu.
         const propria = acharMidia(ctx.content);
         const midia = propria ?? acharMidia(ctx.citada);
+        // Respondendo um áudio: figurinha com o som e as ondinhas.
+        if (midia?.tipo === 'audio') return figComSom(ctx, midia, null, lerOpcoes(args, { video: true }));
         if (midia && midia.tipo !== 'audio') {
           const opcoes = lerOpcoes(args, { video: temTempo(midia) });
           // Foto de um álbum com !fig na legenda: faz o álbum todo.
@@ -856,6 +977,12 @@ export async function criarBot({
         return listarSalvas(ctx);
       case 'apagar':
         return apagarSalva(ctx, args);
+      case 'falar':
+        return falarCmd(ctx, args);
+      case 'colagem':
+        return colagem(ctx, args);
+      case 'gif':
+        return gif(ctx, args);
       case 'menu':
         return responder(ctx, menu(p, { maximo: SEG_MAXIMO }));
       default:

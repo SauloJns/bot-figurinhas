@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import sharp from 'sharp';
-import { ffmpeg } from '../src/ffmpeg.js';
+import { ffmpeg, probe } from '../src/ffmpeg.js';
 import { criarBot, lerOpcoes, menu } from '../src/bot.js';
 import { getStickerInfo, isAnimatedWebp } from '../src/exif.js';
 import { imagemParaFigurinha } from '../src/media.js';
@@ -38,6 +39,7 @@ const ARQUIVOS = {
   video: await fs.readFile(arq('video.mp4')),
   mudo: await fs.readFile(arq('mudo.mp4')),
   voz: await fs.readFile(arq('voz.ogg')),
+  audio: await fs.readFile(arq('voz.ogg')),
 };
 ARQUIVOS.figurinha = await imagemParaFigurinha(ARQUIVOS.foto);
 
@@ -102,10 +104,27 @@ function msg({ jid = AMIGO, participant, participantAlt, fromMe = false, texto, 
   };
 }
 
+// Modelos de IA (rosto, desenho, voz, sem fundo): só existem depois que o bot baixou. Sem eles, os testes que usam pulam.
+const PASTA_MODELOS = process.env.PASTA_MODELOS ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dados', 'modelos');
+const temModelo = async (nome) => fs.access(path.join(PASTA_MODELOS, nome)).then(() => true, () => false);
+async function usarModelos(pastaDados) {
+  await fs.mkdir(path.join(pastaDados, 'modelos'), { recursive: true });
+  for (const f of await fs.readdir(PASTA_MODELOS).catch(() => [])) {
+    const de = path.join(PASTA_MODELOS, f);
+    const para = path.join(pastaDados, 'modelos', f);
+    await fs.symlink(de, para).catch(() => fs.copyFile(de, para));
+  }
+}
+async function casoComModelo(arquivo, nome, fn) {
+  if (await temModelo(arquivo)) return caso(nome, fn);
+  console.log(`⏭️  ${nome}: modelo ainda não baixado, pulei`);
+}
+
 async function novoBot(extra = {}) {
   const sock = criarSock();
   const sons = [];
   const pastaDados = await fs.mkdtemp(path.join(os.tmpdir(), 'dados-'));
+  if (extra.modelos) await usarModelos(pastaDados);
   const bot = await criarBot({
     config: {
       prefixo: '!', dono: [EU], meusComandos: true, grupos: 'ativados', privado: 'todos', figAutomaticaNoPrivado: false,
@@ -464,7 +483,7 @@ await caso('!fig sem fundo: avisa quando não acha o objeto, em vídeo e quando 
 
   const video = await novoBot({ opcoes: { recortar: async () => PNG_RECORTE } });
   await video.bot.aoReceber(msg({ texto: '!fig sem fundo', midia: ['video', 'video'] }));
-  assert.match(video.sock.enviados[0].conteudo.text, /só funciona em foto/);
+  assert.match(video.sock.enviados[0].conteudo.text, /só funcionam em foto/);
 
   const quebrado = await novoBot({ opcoes: { recortar: async () => { throw new Error('ENOENT modelo'); } } });
   await quebrado.bot.aoReceber(msg({ texto: '!fig sem fundo', midia: ['imagem', 'foto'] }));
@@ -642,6 +661,75 @@ await caso('fotos antigas (mais de 3 min) não entram no !fig', async () => {
   t += 4 * 60_000;
   await bot.aoReceber({ ...msg({ texto: '!fig' }), messageTimestamp: Math.floor(t / 1000) });
   assert.match(sock.enviados.at(-1).conteudo.text, /tem que mandar uma foto junto/);
+});
+
+
+// ---------------------------------------------------------------- funções novas (2)
+
+await caso('!fig respondendo um áudio: figurinha animada com o som', async () => {
+  const { bot, sons } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!fig 3s', citada: midiaMsg.audio('audio') }));
+  assert.equal(sons.length, 1);
+  assert.equal(sons[0].animada, true);
+  assert.ok(Math.abs(sons[0].segundos - 3) < 0.3, `som de ${sons[0].segundos} s`);
+});
+
+await caso('!fig glitch e pixel em foto; neon em foto usa o recorte e anima', async () => {
+  const { bot, sock } = await novoBot({ opcoes: { recortar: async () => PNG_RECORTE } });
+  await bot.aoReceber(msg({ texto: '!fig glitch', midia: ['imagem', 'foto'] }));
+  assert.equal(sock.enviados[0].conteudo.isAnimated, true);
+  await bot.aoReceber(msg({ texto: '!fig pixel', midia: ['imagem', 'foto'], jid: GRUPO, participant: AMIGO, fromMe: true }));
+  assert.equal(sock.enviados[1].conteudo.isAnimated, false);
+  await bot.aoReceber(msg({ texto: '!fig neon', midia: ['imagem', 'foto'], jid: GRUPO, participant: AMIGO, fromMe: true }));
+  assert.equal(sock.enviados[2].conteudo.isAnimated, true);
+});
+
+await caso('neon, desenho e rosto em vídeo: avisa que é só pra foto', async () => {
+  for (const e of ['neon', 'desenho', 'rosto']) {
+    const { bot, sock } = await novoBot();
+    await bot.aoReceber(msg({ texto: `!fig ${e}`, midia: ['video', 'video'] }));
+    assert.match(sock.enviados[0].conteudo.text, /só funcionam em foto/, e);
+  }
+});
+
+await casoComModelo('rosto-rfb320.onnx', '!fig rosto numa foto sem rosto: avisa', async () => {
+  const { bot, sock } = await novoBot({ modelos: true });
+  await bot.aoReceber(msg({ texto: '!fig rosto', midia: ['imagem', 'foto'] }));
+  assert.match(sock.enviados[0].conteudo.text, /não achei nenhum rosto/);
+});
+
+await casoComModelo('AnimeGANv3_Hayao_36.onnx', '!fig desenho', async () => {
+  const { bot, sock } = await novoBot({ modelos: true });
+  await bot.aoReceber(msg({ texto: '!fig desenho', midia: ['imagem', 'foto'] }));
+  assert.ok(sock.enviados[0].conteudo.sticker);
+});
+
+await casoComModelo('pt-br-edresson-low.onnx', '!falar: figurinha do texto com voz', async () => {
+  const { bot, sons } = await novoBot({ modelos: true });
+  await bot.aoReceber(msg({ texto: '!falar bom dia, grupo!' }));
+  assert.equal(sons.length, 1);
+  assert.equal(sons[0].animada, false);
+  assert.ok(sons[0].segundos > 0.5 && sons[0].segundos < 5, `${sons[0].segundos} s`);
+});
+
+await caso('!colagem: junta as fotos que a pessoa mandou numa figurinha', async () => {
+  const { bot, sock } = await novoBot();
+  for (let i = 0; i < 3; i++) await bot.aoReceber(msg({ midia: ['imagem', 'foto'] }));
+  await bot.aoReceber(msg({ texto: '!colagem nós' }));
+  assert.equal(sock.enviados.filter((e) => e.conteudo.sticker).length, 1);
+  await bot.aoReceber(msg({ texto: '!colagem' }));
+  assert.match(sock.enviados.at(-1).conteudo.text, /manda de 2 a 9 fotos/);
+});
+
+await caso('!gif: vídeo vira GIF sem som; figurinha parada não', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!gif 2s', citada: midiaMsg.video('video') }));
+  const v = sock.enviados[0].conteudo;
+  assert.equal(v.gifPlayback, true);
+  await fs.writeFile(arq('gif.mp4'), v.video);
+  assert.equal((await probe(arq('gif.mp4'))).hasAudio, false);
+  await bot.aoReceber(msg({ texto: '!gif', citada: midiaMsg.figurinha('figurinha'), jid: GRUPO, participant: AMIGO, fromMe: true }));
+  assert.match(sock.enviados[1].conteudo.text, /essa figurinha é parada/);
 });
 
 await fs.rm(dir, { recursive: true, force: true });

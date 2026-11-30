@@ -168,9 +168,14 @@ await caso('lerOpcoes: sem fundo, efeitos (em qualquer ordem) e legenda depois',
 await caso('menu: !fig e !figaudio no topo, tempo explicado, sem setas', async () => {
   const m = menu('!', { maximo: 60 });
   const linhas = m.split('\n');
-  assert.match(linhas[2], /\*!fig\* - figurinha de foto/);
-  assert.match(linhas[3], /\*!figvideo\* - figurinha de vídeo \(sem som\)/);
-  assert.match(linhas[4], /\*!figaudio\* - figurinha de vídeo com som/);
+  // os três principais logo no começo, nessa ordem
+  const i = linhas.findIndex((l) => /\*!fig\* - figurinha de foto/.test(l));
+  assert.ok(i >= 0 && i <= 4, 'o !fig tem que estar no topo');
+  assert.match(linhas[i + 1], /\*!figvideo\* - figurinha de vídeo \(sem som\)/);
+  assert.match(linhas[i + 2], /\*!figaudio\* - figurinha de vídeo com som/);
+  assert.match(m, /!figaudio reverso - vídeo e som de trás pra frente/);
+  // sem enxurrada de emoji: no máximo 2 por linha
+  for (const l of linhas) assert.ok((l.match(/\p{Extended_Pictographic}/gu) ?? []).length <= 2, l);
   assert.match(m, /manda a foto ou o vídeo e escreve o comando na legenda/);
   assert.match(m, /!figvideo 20s - pega 20 segundos/);
   assert.match(m, /o máximo \(60s\)/);

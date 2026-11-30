@@ -7,7 +7,7 @@ Bot que roda no seu próprio número. Seu WhatsApp continua normal e o bot só a
 | `!fig` | Foto ou figurinha → figurinha (mande com a legenda ou responda a mídia) |
 | `!figvideo` | Vídeo ou GIF → figurinha animada sem som (o `!fig` em vídeo faz a mesma coisa) |
 | `!fig redondo` · `cortar` · `esticar` | Em círculo, quadrada cortando as bordas, ou esticada |
-| `!fig transparente` | Imagem inteira com bordas transparentes (em vez do fundo desfocado) |
+| `!fig inteira` | Imagem inteira, sem cortar, com a sobra transparente |
 | `!fig texto de cima \| texto de baixo` | Legenda estilo meme (foto, vídeo e figurinha animada) |
 | `!figvideo 20s` | Os primeiros 20 segundos do vídeo (até 60 s) |
 | `!figvideo 1:30 15s` | 15 s a partir de 1:30 |
@@ -22,7 +22,7 @@ Bot que roda no seu próprio número. Seu WhatsApp continua normal e o bot só a
 | `!menu` | Lista os comandos |
 | `!ativar` / `!desativar` | (só o dono) libera ou bloqueia o bot no grupo |
 
-Por padrão a figurinha sai **quadrada e cheia**: a imagem inteira fica no meio, sem cortar nem esticar, e a sobra é preenchida com a própria imagem desfocada. Antes disso o bot tira barras pretas e margens lisas (print, vídeo repostado). Imagem que já tem fundo transparente (PNG recortado, figurinha) continua transparente.
+Por padrão a figurinha sai **quadrada e cheia**: o bot corta o mínimo para virar quadrado, sem esticar. Em foto/vídeo em pé ele corta mais de baixo do que de cima, porque rosto e legenda costumam ficar em cima. Antes disso tira barras pretas e margens lisas (print, vídeo repostado). Imagem comprida demais para cortar (mais de 2:1, tipo print de conversa) e imagem que já tem fundo transparente (PNG recortado, figurinha) vão inteiras, com a sobra transparente. Para não cortar nada, use `!fig inteira`.
 
 Sem tempo, o vídeo vira figurinha com os primeiros 10 s. Dá pra misturar tudo: `!fig redondo 15s kkkk`.
 Vídeos de até 2 GB (baixados direto pro disco). Enquanto processa vídeo, o bot reage com ⏳ na mensagem.

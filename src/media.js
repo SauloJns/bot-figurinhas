@@ -10,8 +10,12 @@ import { isAnimatedWebp } from './exif.js';
 export const LIMITE_ESTATICA = 100 * 1024;
 export const LIMITE_ANIMADA = 500 * 1024;
 
-export const MODOS = ['auto', 'transparente', 'cortar', 'redondo', 'esticar'];
+export const MODOS = ['auto', 'inteiro', 'cortar', 'redondo', 'esticar'];
 const TRANSPARENTE = { r: 0, g: 0, b: 0, alpha: 0 };
+
+// Acima desta proporção (print comprido, panorama) cortar perde coisa demais: no modo auto vai inteira.
+const PROPORCAO_MAX_CORTE = 2;
+const comprida = (w, h) => w > 0 && h > 0 && Math.max(w, h) / Math.min(w, h) > PROPORCAO_MAX_CORTE;
 
 /** Cria uma pasta temporária, roda `fn(pasta)` e apaga a pasta no final. */
 export async function withTemp(fn) {
@@ -68,46 +72,48 @@ async function temTransparencia(buf) {
   return channels[3].min < 250;
 }
 
+/** Imagem inteira no meio, com a sobra do quadrado transparente. */
+function inteira(buf) {
+  return sharp(buf).resize(512, 512, { fit: 'contain', background: TRANSPARENTE }).ensureAlpha().png().toBuffer();
+}
+
 /**
- * Modo padrão: imagem inteira no centro, sem cortar nem esticar, e a sobra do quadrado
- * preenchida com a própria imagem desfocada. Se a imagem já tem fundo transparente, mantém transparente.
+ * Corta para quadrado. Em pé, corta mais de baixo do que de cima (rosto e legenda costumam
+ * ficar em cima); deitada, centraliza no que mais chama atenção.
+ */
+async function cortarQuadrado(buf) {
+  const { width: w, height: h } = await sharp(buf).metadata();
+  if (h > w) {
+    return sharp(buf)
+      .extract({ left: 0, top: Math.round((h - w) / 4), width: w, height: w })
+      .resize(512, 512, { kernel: 'lanczos3' })
+      .ensureAlpha()
+      .png()
+      .toBuffer();
+  }
+  return sharp(buf).resize(512, 512, { fit: 'cover', position: sharp.strategy.attention }).ensureAlpha().png().toBuffer();
+}
+
+/**
+ * Modo padrão: figurinha quadrada e cheia, cortando o mínimo. Fica inteira (sobra transparente)
+ * se a imagem já tem fundo transparente ou se é comprida demais para cortar.
  */
 async function quadradoCheio(buf) {
-  if (await temTransparencia(buf)) {
-    return sharp(buf).resize(512, 512, { fit: 'contain', background: TRANSPARENTE }).ensureAlpha().png().toBuffer();
-  }
   const { width, height } = await sharp(buf).metadata();
-  if (Math.abs(width / height - 1) < 0.02) return sharp(buf).resize(512, 512, { fit: 'fill' }).ensureAlpha().png().toBuffer();
-  const fundo = await sharp(buf)
-    .resize(512, 512, { fit: 'cover' })
-    .blur(18)
-    .modulate({ brightness: 0.8 })
-    .png()
-    .toBuffer();
-  const frente = await sharp(buf).resize(512, 512, { fit: 'inside', kernel: 'lanczos3' }).png().toBuffer();
-  const m = await sharp(frente).metadata();
-  return sharp(fundo)
-    .composite([{ input: frente, left: Math.round((512 - m.width) / 2), top: Math.round((512 - m.height) / 2) }])
-    .ensureAlpha()
-    .png()
-    .toBuffer();
+  if (comprida(width, height) || (await temTransparencia(buf))) return inteira(buf);
+  return cortarQuadrado(buf);
 }
 
 /** Foto (ou figurinha parada) -> figurinha parada 512x512. */
 export async function imagemParaFigurinha(buf, { modo = 'auto', texto = '' } = {}) {
   let img = await sharp(buf, { animated: false }).rotate().png().toBuffer();
-  if (modo === 'auto' || modo === 'transparente') img = await tirarBordas(img);
+  if (modo === 'auto' || modo === 'inteiro') img = await tirarBordas(img);
 
   let png;
   if (modo === 'auto') png = await quadradoCheio(img);
-  else {
-    const fit = { transparente: 'contain', cortar: 'cover', redondo: 'cover', esticar: 'fill' }[modo] ?? 'contain';
-    png = await sharp(img)
-      .resize(512, 512, { fit, position: fit === 'cover' ? sharp.strategy.attention : 'centre', background: TRANSPARENTE })
-      .ensureAlpha()
-      .png()
-      .toBuffer();
-  }
+  else if (modo === 'cortar' || modo === 'redondo') png = await cortarQuadrado(img);
+  else if (modo === 'esticar') png = await sharp(img).resize(512, 512, { fit: 'fill' }).ensureAlpha().png().toBuffer();
+  else png = await inteira(img);
 
   const camadas = [];
   if (modo === 'redondo') camadas.push({ input: circuloSvg, blend: 'dest-in' });
@@ -120,25 +126,17 @@ export async function imagemParaFigurinha(buf, { modo = 'auto', texto = '' } = {
 
 /**
  * Filtro do vídeo até virar [v0] em 512x512 RGBA. `corte` tira barras pretas antes.
- * Modo padrão (auto): vídeo inteiro no centro e a sobra preenchida com o próprio vídeo desfocado.
+ * Cortar/auto: quadrado cheio; em pé, corta mais de baixo do que de cima (igual à foto).
  */
 function filtroVisual(modo, fps, corte) {
   const ini = `[0:v]fps=${fps}${corte ? `,crop=${corte}` : ''}`;
   switch (modo) {
-    case 'cortar':
-    case 'redondo':
-      return `${ini},scale=512:512:force_original_aspect_ratio=increase:flags=lanczos,crop=512:512,format=rgba[v0]`;
     case 'esticar':
       return `${ini},scale=512:512:flags=lanczos,format=rgba[v0]`;
-    case 'transparente':
+    case 'inteiro':
       return `${ini},scale=512:512:force_original_aspect_ratio=decrease:flags=lanczos,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0[v0]`;
-    default:
-      return [
-        `${ini},split=2[a][b]`,
-        '[a]scale=512:512:force_original_aspect_ratio=increase,crop=512:512,boxblur=20:2,eq=brightness=-0.08[fundo]',
-        '[b]scale=512:512:force_original_aspect_ratio=decrease:flags=lanczos[frente]',
-        '[fundo][frente]overlay=(W-w)/2:(H-h)/2,format=rgba[v0]',
-      ].join(';');
+    default: // auto, cortar, redondo
+      return `${ini},scale=512:512:force_original_aspect_ratio=increase:flags=lanczos,crop=512:512:(iw-ow)/2:(ih-oh)/4,format=rgba[v0]`;
   }
 }
 
@@ -204,7 +202,11 @@ export async function videoParaFigurinha(entrada, dir, { modo = 'auto', texto = 
     dur = Math.min(duracao ?? padraoSeg, maxSeg, total);
   }
   limite ??= limiteAnimada(dur, kbLonga);
-  const corte = modo === 'auto' || modo === 'transparente' ? await detectarBarras(entrada, ini, info) : null;
+  const corte = modo === 'auto' || modo === 'inteiro' ? await detectarBarras(entrada, ini, info) : null;
+  if (modo === 'auto') {
+    const [w, h] = corte ? corte.split(':').map(Number) : [info.width, info.height];
+    modo = comprida(w, h) ? 'inteiro' : 'cortar';
+  }
 
   const mascara = path.join(dir, 'mascara.png');
   const legenda = path.join(dir, 'legenda.png');
@@ -235,9 +237,9 @@ export async function videoParaFigurinha(entrada, dir, { modo = 'auto', texto = 
       atual = 'v2';
     }
     if (lado < 512) {
-      // Pra caber no limite: no modo transparente encolhe com borda; nos outros, baixa a resolução
+      // Pra caber no limite: no modo inteiro encolhe com borda; nos outros, baixa a resolução
       // e volta pra 512 (fica um pouco menos nítido, mas o quadrado continua cheio).
-      partes.push(modo === 'transparente'
+      partes.push(modo === 'inteiro'
         ? `[${atual}]scale=${lado}:${lado},pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black@0[v3]`
         : `[${atual}]scale=${lado}:${lado},scale=512:512:flags=bicubic[v3]`);
       atual = 'v3';

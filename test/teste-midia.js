@@ -81,23 +81,38 @@ await withTemp(async (dir) => {
     .composite([{ input: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="600" height="300"><ellipse cx="300" cy="150" rx="280" ry="130" fill="#e33"/></svg>') }])
     .png().toBuffer();
 
-  await caso('foto larga: quadrado cheio, imagem inteira no meio e fundo desfocado', async () => {
+  await caso('foto larga (4:1): comprida demais pra cortar, vai inteira com sobra transparente', async () => {
     const webp = await imagemParaFigurinha(larga);
     await salvar('auto_larga.webp', webp);
-    const { channels } = await sharp(webp).stats();
-    assert.ok(!channels[3] || channels[3].min >= 250, 'não deveria ter transparência');
+    assert.ok((await sharp(webp).stats()).channels[3].min < 10, 'deveria ter sobra transparente');
     return confereWebp(webp, { animada: false });
   });
-  await caso('foto alta: quadrado cheio', async () => {
+  const media = await sharp(foto).resize(450, 800, { fit: 'fill' }).jpeg().toBuffer(); // 9:16, foto de celular
+  await caso('foto 9:16: quadrado cheio (cortada)', async () => {
+    const webp = await imagemParaFigurinha(media);
+    await salvar('auto_9x16.webp', webp);
+    const a = (await sharp(webp).stats()).channels[3];
+    assert.ok(!a || a.min >= 250, 'não deveria ter transparência');
+    return confereWebp(webp, { animada: false });
+  });
+  await caso('foto 9:16 cortada: tira mais de baixo do que de cima', async () => {
+    // faixa vermelha no topo (onde costuma estar o rosto/legenda) tem que sobrar
+    const img = await sharp({ create: { width: 450, height: 800, channels: 3, background: '#2050c0' } })
+      .composite([{ input: { create: { width: 450, height: 120, channels: 3, background: '#e01010' } }, top: 100, left: 0 }])
+      .jpeg().toBuffer();
+    const webp = await imagemParaFigurinha(img);
+    const { data } = await sharp(webp).extract({ left: 256, top: 30, width: 1, height: 1 }).raw().toBuffer({ resolveWithObject: true });
+    assert.ok(data[0] > 150 && data[2] < 100, `pixel ${[...data]}`);
+  });
+  await caso('foto alta (3,5:1): vai inteira', async () => {
     const webp = await imagemParaFigurinha(alta);
     await salvar('auto_alta.webp', webp);
-    const a = (await sharp(webp).stats()).channels[3];
-    assert.ok(!a || a.min >= 250);
+    assert.ok((await sharp(webp).stats()).channels[3].min < 10);
     return confereWebp(webp, { animada: false });
   });
   await caso('barras pretas são cortadas antes (a imagem fica maior)', async () => {
-    const webp = await imagemParaFigurinha(comBarras, { modo: 'transparente' });
-    await salvar('transparente_barras.webp', webp);
+    const webp = await imagemParaFigurinha(comBarras, { modo: 'inteiro' });
+    await salvar('inteiro_barras.webp', webp);
     // sem as barras, a imagem 16:9 ocupa 512x288: a faixa visível tem ~288 px de altura
     const { data, info } = await sharp(webp).extractChannel(3).raw().toBuffer({ resolveWithObject: true });
     let linhas = 0;
@@ -145,6 +160,16 @@ await withTemp(async (dir) => {
     const i = (5 * 512 + 256) * 4;
     const [R, G, B, A] = quadro.data.subarray(i, i + 4);
     assert.ok(A > 250 && R + G + B > 60, `pixel ${[R, G, B, A]}`);
+    return confereWebp(r.webp, { animada: true });
+  });
+
+  await caso('vídeo em pé (9:16): quadrado cheio, sem sobra transparente', async () => {
+    const r = await withTemp((d) => videoParaFigurinha(videoMudo, d, { duracao: 2 }));
+    await salvar('video_9x16.webp', r.webp);
+    const quadro = await sharp(r.webp, { page: 3 }).raw().toBuffer({ resolveWithObject: true });
+    for (const [x, y] of [[5, 256], [506, 256], [256, 5], [256, 506]]) {
+      assert.ok(quadro.data[(y * 512 + x) * 4 + 3] > 250, `transparente em ${x},${y}`);
+    }
     return confereWebp(r.webp, { animada: true });
   });
 

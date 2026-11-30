@@ -34,9 +34,8 @@ const COMANDOS = {
 const APELIDOS = new Map(Object.entries(COMANDOS).flatMap(([nome, lista]) => lista.map((a) => [a, nome])));
 
 const PALAVRAS_MODO = {
-  normal: 'auto', quadrado: 'auto', quadrada: 'auto',
-  transparente: 'transparente', inteiro: 'transparente', inteira: 'transparente',
-  cortar: 'cortar', cortado: 'cortar', cortada: 'cortar', zoom: 'cortar',
+  inteiro: 'inteiro', inteira: 'inteiro', normal: 'inteiro', transparente: 'inteiro',
+  cortar: 'cortar', cortado: 'cortar', cortada: 'cortar', quadrado: 'cortar', quadrada: 'cortar',
   redondo: 'redondo', redonda: 'redondo', circulo: 'redondo', 'círculo': 'redondo', bola: 'redondo',
   esticar: 'esticar', esticado: 'esticar', esticada: 'esticar',
 };
@@ -62,8 +61,8 @@ export function menu(p = '!', { maximo = 60 } = {}) {
     `funciona igual no ${p}figaudio`,
     '',
     '*outros:*',
+    `${p}fig inteira - sem cortar nada`,
     `${p}fig redondo - figurinha redonda`,
-    `${p}fig transparente - sem o fundo desfocado`,
     `${p}fig bom dia - escreve na figurinha`,
     `${p}ttp oi - figurinha só de texto`,
     `${p}attp oi - texto colorido`,

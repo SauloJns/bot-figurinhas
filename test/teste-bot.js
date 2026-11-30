@@ -549,15 +549,19 @@ await caso('!fig + link: baixa só o pedaço pedido e faz a figurinha; link inte
       return { arquivo, recortado: true };
     },
   };
-  const { bot, sock } = await novoBot({ opcoes: { links } });
-  await bot.aoReceber(msg({ texto: '!fig 0:01-0:03 https://www.tiktok.com/@a/video/123 kkk' }));
+  const { bot, sock, sons } = await novoBot({ opcoes: { links } });
+  await bot.aoReceber(msg({ texto: '!figvideo 0:01-0:03 https://www.tiktok.com/@a/video/123 kkk' }));
   assert.equal(pedidos[0].link, 'https://www.tiktok.com/@a/video/123');
   assert.equal(pedidos[0].inicio, 1);
   assert.equal(pedidos[0].duracao, 2);
-  assert.equal(sock.enviados[0].conteudo.isAnimated, true);
+  assert.equal(sock.enviados[0].conteudo.isAnimated, true); // !figvideo: sem som
+  assert.equal(sons.length, 0);
+  // !fig + link: com o som do vídeo
+  await bot.aoReceber(msg({ texto: '!fig https://www.tiktok.com/@a/video/123', jid: GRUPO, participant: AMIGO, fromMe: true }));
+  assert.equal(sons.length, 1);
   await bot.aoReceber(msg({ texto: '!fig http://192.168.0.1/admin', jid: GRUPO, participant: AMIGO, fromMe: true }));
-  assert.match(sock.enviados[1].conteudo.text, /esse link não dá/);
-  assert.equal(pedidos.length, 1);
+  assert.match(sock.enviados.at(-1).conteudo.text, /esse link não dá/);
+  assert.equal(pedidos.length, 2);
 });
 
 await caso('!figaudio + link: figurinha com o som do vídeo', async () => {

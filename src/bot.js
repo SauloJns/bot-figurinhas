@@ -72,6 +72,7 @@ export function menu(p = '!', { maximo = 60 } = {}) {
     '*de link* 🔗',
     `escreve ${p}fig e cola o link do TikTok, Insta, YouTube ou X`,
     `ex: ${p}fig https://vm.tiktok.com/...`,
+    'sai com o som do vídeo 🔊 (sem som: usa o figvideo no lugar)',
     '',
     '*no vídeo dá pra escolher o tempo:*',
     `${p}figvideo 20s - pega 20 segundos`,
@@ -813,6 +814,10 @@ export async function criarBot({
         if (link) {
           const opcoes = lerOpcoes(args.filter((a) => !a.includes(link)), { video: true });
           const r = await midiaDoLink(ctx, link, opcoes, SEG_PADRAO);
+          // !fig + link sai com o som do vídeo (se tiver); !figvideo + link sai sem som.
+          if (nome === 'fig' && r.midia.tipo === 'video' && (await probe(r.midia.arquivo)).hasAudio) {
+            return figComSom(ctx, r.midia, null, { ...opcoes, trecho: r.trecho });
+          }
           return fig(ctx, r.midia, { ...opcoes, trecho: r.trecho });
         }
         if (args.length) {

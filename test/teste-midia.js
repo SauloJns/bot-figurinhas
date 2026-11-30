@@ -12,6 +12,7 @@ import { setStickerInfo, getStickerInfo, isAnimatedWebp } from '../src/exif.js';
 import { gravarComLimite } from '../src/bot.js';
 import { Readable } from 'node:stream';
 import webpmux from 'node-webpmux';
+import { fileURLToPath } from 'node:url';
 
 const SALVAR = process.env.SALVAR_TESTES; // pasta para guardar as figurinhas geradas (opcional)
 let falhas = 0;
@@ -322,6 +323,89 @@ await withTemp(async (dir) => {
     });
   });
 });
+
+
+// ---------------------------------------------------------------- funções novas
+const { tirarFundo } = await import('../src/recorte.js');
+const { citacaoPng } = await import('../src/citacao.js');
+const { urlMistura, separarEmojis } = await import('../src/emojimix.js');
+const { acharLink, linkPermitido, criarBaixadorDeLinks } = await import('../src/links.js');
+const { limparNome } = await import('../src/salvas.js');
+
+await (async () => { // funções novas
+  // O modelo de tirar fundo (~180 MB) só existe depois que o bot baixou. Sem ele, pula.
+  const pastaModelos = process.env.PASTA_MODELOS ?? fileURLToPath(new URL('../dados/modelos', import.meta.url));
+  const temModelo = await fs.access(path.join(pastaModelos, 'isnet-general-use.onnx')).then(() => true, () => false);
+  if (temModelo) {
+    await caso('sem fundo: recorta uma forma num fundo liso e põe contorno branco', async () => {
+      const foto = await sharp({ create: { width: 640, height: 480, channels: 3, background: '#3a7bd5' } })
+        .composite([{ input: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="480"><circle cx="320" cy="240" r="150" fill="#ff5a1f"/><circle cx="270" cy="200" r="25" fill="#fff"/><circle cx="370" cy="200" r="25" fill="#fff"/></svg>') }])
+        .jpeg().toBuffer();
+      const png = await tirarFundo(foto, { pastaModelos });
+      const { data, info } = await sharp(png).raw().toBuffer({ resolveWithObject: true });
+      const px = (x, y) => [...data.subarray((y * info.width + x) * 4, (y * info.width + x) * 4 + 4)];
+      assert.ok(px(1, 1)[3] < 10, 'canto devia ser transparente');
+      const meio = px(info.width >> 1, Math.round(info.height * 0.75));
+      assert.ok(meio[0] > 200 && meio[2] < 90 && meio[3] > 240, `meio devia ser o laranja: ${meio}`);
+    });
+  } else {
+    console.log('⏭️  sem fundo: modelo ainda não baixado, pulei (ele baixa quando o bot liga)');
+  }
+
+  await caso('!quote: figurinha 512 transparente, com emoji e texto que parece HTML', async () => {
+    const png = await citacaoPng({ nome: 'Xalam <b>', texto: 'mano 😂 <i>sério</i> & tal', foto: null });
+    const m = await sharp(png).metadata();
+    assert.equal(m.width, 512);
+    assert.equal(m.height, 512);
+    assert.ok((await sharp(png).stats()).channels[3].min < 10);
+  });
+
+  await caso('emojimix: separa emojis (com tom de pele e bandeira) e acha a combinação', async () => {
+    assert.deepEqual(separarEmojis('😂+🔥'), ['😂', '🔥']);
+    assert.deepEqual(separarEmojis('👍🏽 ❤️'), ['👍🏽', '❤️']);
+    assert.match(urlMistura('😂', '🔥'), /\/u1f602\/u1f602_u1f525\.png$/);
+    assert.match(urlMistura('❤', '👍🏽'), /u1f44d_u2764-ufe0f\.png$/); // sem o fe0f e com tom de pele: acha igual
+    assert.equal(urlMistura('😂', 'a'), null);
+  });
+
+  await caso('links: acha o link e recusa endereço interno', async () => {
+    assert.equal(acharLink('olha https://vm.tiktok.com/ZM123/, kkk'), 'https://vm.tiktok.com/ZM123/');
+    assert.equal(acharLink('sem link'), null);
+    for (const ok of ['https://youtu.be/x', 'https://www.instagram.com/reel/abc/', 'http://x.com/a/status/1']) assert.ok(linkPermitido(ok), ok);
+    for (const ruim of ['http://localhost:3000', 'http://127.0.0.1/', 'http://192.168.1.1', 'http://10.0.0.2', 'http://[::1]/', 'file:///C:/x', 'http://intranet/', 'http://172.20.0.1']) {
+      assert.ok(!linkPermitido(ruim), ruim);
+    }
+  });
+
+  await caso('links: se o site não deixa baixar só um pedaço, baixa inteiro; privado vira LINK_PRIVADO', async () => {
+    await withTemp(async (d) => {
+      // yt-dlp de mentira: falha com --download-sections; sem ele, "baixa" e imprime o caminho.
+      const falso = path.join(d, 'falso-ytdlp.mjs');
+      await fs.writeFile(falso, `
+        import fs from 'node:fs';
+        const a = process.argv.slice(2);
+        const link = a.at(-1);
+        if (link.includes('privado')) { console.error('ERROR: This video is private. Use --cookies'); process.exit(1); }
+        if (a.includes('--download-sections')) { console.error('ERROR: sections not supported'); process.exit(1); }
+        const saida = a[a.indexOf('-o') + 1].replace('%(ext)s', 'mp4');
+        fs.writeFileSync(saida, 'video');
+        console.log(saida);
+      `);
+      const yt = criarBaixadorDeLinks({ bin: [process.execPath, falso], log: { info() {}, error() {} } });
+      const r = await yt.baixar('https://exemplo.com/v/1', d, { inicio: 5, duracao: 10 });
+      assert.equal(r.recortado, false);
+      assert.equal(await fs.readFile(r.arquivo, 'utf8'), 'video');
+      await assert.rejects(yt.baixar('https://exemplo.com/privado', d), /LINK_PRIVADO/);
+      await assert.rejects(yt.baixar('http://localhost/x', d), /LINK_INVALIDO/);
+    });
+  });
+
+  await caso('salvas: nome sem acento, minúsculo e com hífen', async () => {
+    assert.equal(limparNome('  Bom Dia, Família!! '), 'bom-dia-familia');
+    assert.equal(limparNome('🔥🔥'), '');
+    assert.equal(limparNome('a'.repeat(50)).length, 30);
+  });
+})();
 
 console.log(falhas ? `\n${falhas} teste(s) falharam.` : '\nTudo certo.');
 process.exitCode = falhas ? 1 : 0;

@@ -10,11 +10,17 @@ import {
 import { Fila } from './fila.js';
 import {
   withTemp, imagemParaFigurinha, videoParaFigurinha, extrairSom, figurinhaParaMidia, animadaComLegenda, ttp, attp,
-  limiteAnimada,
+  limiteAnimada, animadaDeVerdade, animadaParaVideo,
 } from './media.js';
 import { probe } from './ffmpeg.js';
 import { setStickerInfo, isAnimatedWebp } from './exif.js';
 import { enviarFigurinhaComSom, MARCA_SOM } from './sound-sticker.js';
+import { PALAVRAS_EFEITO, fatorTempo } from './efeitos.js';
+import { tirarFundo } from './recorte.js';
+import { citacaoPng } from './citacao.js';
+import { separarEmojis, baixarMistura } from './emojimix.js';
+import { acharLink, linkPermitido } from './links.js';
+import { criarSalvas, MAX_POR_PESSOA } from './salvas.js';
 
 // ---------------------------------------------------------------- comandos e apelidos
 
@@ -26,6 +32,12 @@ const COMANDOS = {
   attp: ['attp'],
   toimg: ['toimg', 'img', 'foto'],
   renomear: ['renomear', 'rename', 'take', 'roubar'],
+  semfundo: ['semfundo', 'sf', 'rbg', 'removebg'],
+  quote: ['quote', 'q', 'qc', 'citar', 'print'],
+  emojimix: ['emojimix', 'mix', 'em', 'misturar'],
+  salvar: ['salvar', 'save', 'guardar'],
+  salvas: ['salvas', 'minhas', 'colecao', 'coleção'],
+  apagar: ['apagar', 'deletar', 'excluir'],
   menu: ['menu', 'ajuda', 'help', 'comandos'],
   cancelar: ['cancelar'],
   ativar: ['ativar'],
@@ -53,6 +65,8 @@ export function menu(p = '!', { maximo = 60 } = {}) {
     '*como usar:*',
     'manda a foto ou o vídeo e escreve o comando na legenda 📸',
     'ou responde uma foto/vídeo que já tá na conversa com o comando',
+    `mandou várias fotos? manda ${p}fig depois e vira todas`,
+    `link também vale: ${p}fig + link do TikTok, Insta, YouTube ou X 🔗`,
     '',
     '*no vídeo dá pra escolher o tempo:*',
     `${p}figvideo 20s - pega 20 segundos`,
@@ -60,13 +74,28 @@ export function menu(p = '!', { maximo = 60 } = {}) {
     `${p}figvideo max - o máximo (${maximo}s)`,
     `funciona igual no ${p}figaudio`,
     '',
-    '*outros:*',
+    '*jeitos de fazer:*',
+    `${p}fig sem fundo - recorta a pessoa ou o objeto ✂️`,
     `${p}fig inteira - sem cortar nada`,
     `${p}fig redondo - figurinha redonda`,
     `${p}fig bom dia - escreve na figurinha`,
+    '',
+    '*efeitos* (dá pra juntar):',
+    'pb, fritar, espelhar, negativo, tremer, zoom',
+    'no vídeo também: reverso, acelerado, lento',
+    `ex: ${p}fig fritar tremer`,
+    '',
+    '*outros:*',
+    `${p}quote - responde uma mensagem pra virar print 💬`,
+    `${p}emojimix 😂+🔥 - mistura dois emojis`,
     `${p}ttp oi - figurinha só de texto`,
     `${p}attp oi - texto colorido`,
     `${p}toimg - responde uma figurinha pra virar foto`,
+    '',
+    '*suas figurinhas:*',
+    `${p}salvar nome - responde uma figurinha pra guardar`,
+    `${p}f nome - manda ela de novo`,
+    `${p}salvas - lista as suas`,
   ].join('\n');
 }
 
@@ -123,22 +152,44 @@ export function lerTempo(s) {
 
 /**
  * Lê as opções do !fig / !figaudio. Elas vêm antes da legenda, em qualquer ordem:
- *   redondo | cortar | esticar        formato
- *   20s, 20seg, 20 (só em vídeo)      quantos segundos
- *   1:30                              a partir de quando
- *   0:10-0:40                         trecho
- *   max                               o máximo permitido
+ *   redondo | cortar | esticar | inteira       formato
+ *   sem fundo (semfundo) | sem borda           tira o fundo da foto (com/sem contorno branco)
+ *   pb | fritar | espelhar | negativo | tremer | zoom | reverso | acelerado | lento   efeitos
+ *   20s, 20seg, 20 (só em vídeo)               quantos segundos
+ *   1:30                                       a partir de quando
+ *   0:10-0:40                                  trecho
+ *   max                                        o máximo permitido
  * O resto vira legenda.
  */
 export function lerOpcoes(args, { video = false } = {}) {
   let modo = 'auto';
   let inicio;
   let duracao;
+  let semFundo = false;
+  let contorno = true;
+  const efeitos = new Set();
   const resto = [];
-  for (const palavra of args) {
+  for (let i = 0; i < args.length; i++) {
+    const palavra = args[i];
     const w = palavra.toLowerCase();
+    const prox = (args[i + 1] ?? '').toLowerCase();
     if (resto.length) {
       resto.push(palavra);
+      continue;
+    }
+    if (['semfundo', 'sem-fundo', 'recortar', 'recortado', 'recortada', 'recorte'].includes(w) || (w === 'sem' && prox === 'fundo')) {
+      semFundo = true;
+      if (w === 'sem') i++;
+      continue;
+    }
+    if (['semborda', 'sem-borda', 'semcontorno'].includes(w) || (w === 'sem' && ['borda', 'contorno'].includes(prox))) {
+      semFundo = true;
+      contorno = false;
+      if (w === 'sem') i++;
+      continue;
+    }
+    if (PALAVRAS_EFEITO[w]) {
+      efeitos.add(PALAVRAS_EFEITO[w]);
       continue;
     }
     if (PALAVRAS_MODO[w]) {
@@ -175,7 +226,7 @@ export function lerOpcoes(args, { video = false } = {}) {
     resto.push(palavra);
   }
   const trecho = inicio !== undefined || duracao !== undefined ? { inicio: inicio ?? 0, duracao } : null;
-  return { modo, trecho, texto: resto.join(' ').slice(0, 80) };
+  return { modo, trecho, texto: resto.join(' ').slice(0, 80), efeitos, semFundo, contorno };
 }
 
 /** Variações de um número BR com e sem o 9 depois do DDD. */
@@ -206,8 +257,14 @@ const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
  * @param {Map}    o.cacheGrupos   cache de metadados de grupo (usado pela Baileys)
  * @param {Function} [o.baixar]    (midia, limiteBytes, destino) => grava o arquivo — trocado nos testes
  * @param {Function} [o.enviarSom] envio da figurinha com som — trocado nos testes
+ * @param {Function} [o.recortar]  tira o fundo da foto (recorte.js) — trocado nos testes
+ * @param {object}   [o.links]     baixador de links (links.js); sem ele, figurinha de link fica desligada
+ * @param {Function} [o.buscar]    fetch (foto de perfil, emojimix, imagem de link) — trocado nos testes
  */
-export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), baixar = baixarMidia, enviarSom = enviarFigurinhaComSom, log = console, agora = () => Date.now() }) {
+export async function criarBot({
+  config, pastaDados, cacheGrupos = new Map(), baixar = baixarMidia, enviarSom = enviarFigurinhaComSom, log = console,
+  agora = () => Date.now(), recortar = tirarFundo, links = null, buscar = fetch, esperaAlbumMs = 2500,
+}) {
   const p = config.prefixo ?? '!';
   const L = config.limites ?? {};
   const maxMB = L.tamanhoMaximoMB ?? 2048;
@@ -226,7 +283,54 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
     GRANDE_DEMAIS: `ficou pesado demais pra figurinha 😅 tenta um pedaço menor, tipo ${p}fig 15s`,
     ARQUIVO_GRANDE: `arquivo grande demais (máx ${maxMB >= 1024 ? `${(maxMB / 1024).toFixed(maxMB % 1024 ? 1 : 0)} GB` : `${maxMB} MB`})`,
     DEMOROU: 'demorou demais e eu desisti 😕 tenta de novo (se for vídeo, tenta um pedaço menor)',
+    SEM_OBJETO: 'não consegui separar o fundo dessa 😕 tenta uma foto com a pessoa ou o objeto mais destacado',
+    RECORTE_FALHOU: 'o recortador ainda não tá pronto (ele se baixa sozinho na primeira vez) 😕 tenta de novo daqui a pouco',
+    SO_FOTO: 'tirar o fundo só funciona em foto ou figurinha parada 📸',
+    SEM_MISTURA: 'esses dois não têm mistura no Emoji Kitchen 😕 tenta outros',
+    LINK_INVALIDO: 'esse link não dá 😕',
+    LINK_PRIVADO: 'esse vídeo é privado ou pede login, não consigo baixar 🔒',
+    LINK_FALHOU: 'não consegui baixar esse link 😕 confere se é um vídeo público',
+    LINK_DEMOROU: 'o link demorou demais pra baixar 😕 tenta de novo ou pede um pedaço menor',
+    NOME_RUIM: 'esse nome não dá, usa letras ou números',
+    CHEIO: `você já tem ${MAX_POR_PESSOA} salvas, apaga alguma com ${p}apagar nome`,
   };
+  const pastaModelos = path.join(pastaDados, 'modelos');
+  const salvas = criarSalvas(path.join(pastaDados, 'salvas'));
+
+  // Nomes que as pessoas usam no WhatsApp (pro !quote). Fica só no seu PC, em dados/nomes.json.
+  const arquivoNomes = path.join(pastaDados, 'nomes.json');
+  const nomes = new Map();
+  try {
+    for (const [k, v] of Object.entries(JSON.parse(await fsp.readFile(arquivoNomes, 'utf8')))) nomes.set(k, v);
+  } catch {}
+  let timerNomes = null;
+  function lembrarNome(ids, nome) {
+    nome = String(nome ?? '').trim().slice(0, 60);
+    if (!nome) return;
+    let mudou = false;
+    for (const id of ids) {
+      if (!id || nomes.get(id) === nome) continue;
+      nomes.delete(id);
+      nomes.set(id, nome);
+      mudou = true;
+    }
+    if (!mudou) return;
+    while (nomes.size > 5000) nomes.delete(nomes.keys().next().value);
+    clearTimeout(timerNomes);
+    timerNomes = setTimeout(async () => {
+      try {
+        await fsp.mkdir(pastaDados, { recursive: true });
+        await fsp.writeFile(arquivoNomes, JSON.stringify(Object.fromEntries(nomes)));
+      } catch {}
+    }, 5000);
+    timerNomes.unref?.();
+  }
+
+  // Fotos/vídeos que cada pessoa mandou há pouco (pro "manda as fotos e depois !fig" e pros álbuns).
+  const TEMPO_RECENTE = 3 * 60_000;
+  const MAX_LOTE = 10;
+  const recentes = new Map(); // "chat|pessoa" -> [{ midia, t, album, indice }]
+  const albuns = new Map(); // id do álbum -> { esperado, t }
 
   const arquivoGrupos = path.join(pastaDados, 'grupos.json');
   let gruposAtivos = new Set();
@@ -238,7 +342,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
     await fsp.writeFile(arquivoGrupos, JSON.stringify([...gruposAtivos], null, 2));
   };
 
-  const bot = { sock: null, fila, mensagens, pendentes, gruposAtivos };
+  const bot = { sock: null, fila, mensagens, pendentes, gruposAtivos, nomes };
 
   const guardar = (msg) => {
     if (!msg?.key?.id) return;
@@ -281,6 +385,7 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
 
   /** Baixa a mídia direto para a pasta temporária do pedido (uma vez só) e devolve o caminho. */
   async function arquivoDe(ctx, midia) {
+    if (midia.arquivo) return midia.arquivo; // já está no disco (veio de um link)
     if (midia.tamanho > limiteBytes) throw new Error('ARQUIVO_GRANDE');
     let arq = ctx.baixados.get(midia);
     if (arq) return arq;
@@ -296,15 +401,46 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
 
   // ------------------------------------------------------------ !fig
 
-  async function fig(ctx, midia, { modo, trecho, texto }) {
-    if (midia.tipo === 'imagem') return enviarFigurinha(ctx, await imagemParaFigurinha(await bufferDe(ctx, midia), { modo, texto }));
+  /** Tira o fundo; qualquer erro que não seja "não achei o objeto" vira RECORTE_FALHOU (e vai pro log). */
+  async function recortarFundo(buf, contorno) {
+    try {
+      return await recortar(buf, { pastaModelos, contorno, log });
+    } catch (err) {
+      if (err.message === 'SEM_OBJETO') throw err;
+      log.error?.('[sem fundo]', err?.message ?? err);
+      throw new Error('RECORTE_FALHOU');
+    }
+  }
+
+  /** Foto ou figurinha parada -> figurinha (sem fundo, efeitos e legenda). */
+  async function figDeImagem(buf, { modo, texto, efeitos, semFundo, contorno = true }) {
+    if (!semFundo) return imagemParaFigurinha(buf, { modo, texto, efeitos });
+    const png = await recortarFundo(buf, contorno);
+    return imagemParaFigurinha(png, { modo: modo === 'auto' ? 'inteiro' : modo, texto, efeitos });
+  }
+
+  /** Figurinha animada recebida -> nova figurinha. Com efeito, passa pelo caminho do vídeo. */
+  async function figDeAnimada(ctx, buf, { modo, texto, efeitos }) {
+    if (!efeitos?.size) return texto ? animadaComLegenda(buf, texto) : buf;
+    const { webp } = await videoParaFigurinha(await animadaParaVideo(buf, ctx.dir), ctx.dir, {
+      modo: modo === 'redondo' ? 'redondo' : 'esticar', texto, efeitos,
+      duracao: SEG_MAXIMO, maxSeg: SEG_MAXIMO, padraoSeg: SEG_PADRAO, kbLonga: KB_LONGA,
+    });
+    return webp;
+  }
+
+  async function fig(ctx, midia, opcoes) {
+    const { modo, trecho, texto, efeitos, semFundo } = opcoes;
+    if (midia.tipo === 'imagem') return enviarFigurinha(ctx, await figDeImagem(await bufferDe(ctx, midia), opcoes));
     if (midia.tipo === 'figurinha') {
       const buf = await bufferDe(ctx, midia);
-      if (!isAnimatedWebp(buf)) return enviarFigurinha(ctx, await imagemParaFigurinha(buf, { modo, texto }));
-      return enviarFigurinha(ctx, texto ? await animadaComLegenda(buf, texto) : buf);
+      if (!(await animadaDeVerdade(buf))) return enviarFigurinha(ctx, await figDeImagem(buf, opcoes));
+      if (semFundo) throw new Error('SO_FOTO');
+      return enviarFigurinha(ctx, await figDeAnimada(ctx, buf, opcoes));
     }
+    if (semFundo) throw new Error('SO_FOTO');
     const { webp } = await videoParaFigurinha(await arquivoDe(ctx, midia), ctx.dir, {
-      modo, texto,
+      modo, texto, efeitos,
       inicio: trecho?.inicio ?? 0,
       duracao: duracaoPedida(trecho, SEG_PADRAO),
       maxSeg: SEG_MAXIMO, padraoSeg: SEG_PADRAO, kbLonga: KB_LONGA,
@@ -312,39 +448,148 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
     return enviarFigurinha(ctx, webp);
   }
 
+  /** Várias fotos/vídeos de uma vez (álbum ou "mandei as fotos e depois !fig"): uma figurinha de cada. */
+  async function figEmLote(ctx, midias, opcoes) {
+    const lista = midias.slice(0, MAX_LOTE);
+    let falhas = 0;
+    let ultimoErro;
+    for (const m of lista) {
+      try {
+        await fig(ctx, m, { ...opcoes, trecho: temTempo(m) ? opcoes.trecho : null });
+      } catch (err) {
+        falhas++;
+        ultimoErro = err;
+        log.error?.('   ✗ uma do lote falhou:', err?.message ?? err);
+      }
+    }
+    if (falhas === lista.length) throw ultimoErro;
+    if (falhas) await responder(ctx, `${falhas} de ${lista.length} não deu certo 😕`);
+    if (midias.length > MAX_LOTE) await responder(ctx, `fiz as ${MAX_LOTE} primeiras (é o máximo de uma vez)`);
+  }
+
+  // ------------------------------------------------------------ álbum / fotos recentes
+
+  /** Se a mensagem faz parte de um álbum: { id do álbum, posição }. */
+  function infoAlbum(msg, content) {
+    const assoc = msg.message?.messageContextInfo?.messageAssociation
+      ?? content?.messageContextInfo?.messageAssociation
+      ?? msg.message?.associatedChildMessage?.message?.messageContextInfo?.messageAssociation;
+    const tipo = assoc?.associationType;
+    if (!assoc?.parentMessageKey?.id || !(tipo === 1 || tipo === 'MEDIA_ALBUM')) return null;
+    return { id: assoc.parentMessageKey.id, indice: Number(assoc.messageIndex ?? 0) };
+  }
+
+  function lembrarMidia(ctx, midia) {
+    const album = infoAlbum(ctx.msg, ctx.content);
+    const t = agora();
+    const lista = (recentes.get(ctx.chave) ?? []).filter((r) => t - r.t < TEMPO_RECENTE);
+    lista.push({ midia, t, album: album?.id ?? null, indice: album?.indice ?? lista.length });
+    recentes.set(ctx.chave, lista.slice(-MAX_LOTE * 2));
+    if (recentes.size > 500) {
+      for (const [k, v] of recentes) if (!v.some((r) => t - r.t < TEMPO_RECENTE)) recentes.delete(k);
+    }
+  }
+
+  /** Pega (e tira da lista) as fotos/vídeos que a pessoa mandou nos últimos minutos. */
+  function pegarRecentes(ctx) {
+    const lista = (recentes.get(ctx.chave) ?? []).filter((r) => agora() - r.t < TEMPO_RECENTE);
+    recentes.delete(ctx.chave);
+    return lista.map((r) => r.midia);
+  }
+
+  /**
+   * Foto com !fig na legenda que faz parte de um álbum: espera as outras do álbum chegarem
+   * (vêm logo em seguida) e devolve todas, na ordem. Fora de álbum, devolve [].
+   */
+  async function irmaosDoAlbum(ctx) {
+    const album = infoAlbum(ctx.msg, ctx.content);
+    if (!album) return [];
+    const esperado = albuns.get(album.id)?.esperado ?? 0;
+    const doAlbum = () => (recentes.get(ctx.chave) ?? []).filter((r) => r.album === album.id);
+    const limite = Date.now() + (esperado ? esperaAlbumMs * 2 : esperaAlbumMs);
+    while (Date.now() < limite && !(esperado && doAlbum().length + 1 >= esperado)) await dormir(150);
+    const outros = doAlbum();
+    recentes.set(ctx.chave, (recentes.get(ctx.chave) ?? []).filter((r) => r.album !== album.id));
+    return [...outros, { midia: acharMidia(ctx.content), indice: album.indice }]
+      .sort((x, y) => x.indice - y.indice)
+      .map((r) => r.midia);
+  }
+
+  /**
+   * Baixa o vídeo de um link. Devolve { midia, trecho } prontos pro fig/figaudio (se o yt-dlp baixou
+   * só o pedaço pedido, o trecho passa a começar do 0).
+   */
+  async function midiaDoLink(ctx, link, { trecho, efeitos }, padrao) {
+    if (!linkPermitido(link)) throw new Error('LINK_INVALIDO');
+    // Link direto de imagem: baixa sem o yt-dlp.
+    if (/\.(jpe?g|png|webp|gif)(\?.*)?$/i.test(new URL(link).pathname + new URL(link).search)) {
+      const r = await buscar(link, { signal: AbortSignal.timeout(30_000) });
+      const tipo = r.headers?.get?.('content-type') ?? '';
+      if (r.ok && /^image\//.test(tipo)) {
+        const dados = Buffer.from(await r.arrayBuffer());
+        if (dados.length > 20 * 1024 * 1024) throw new Error('ARQUIVO_GRANDE');
+        const arquivo = path.join(ctx.dir, 'link-imagem');
+        await fsp.writeFile(arquivo, dados);
+        return { midia: { tipo: tipo === 'image/gif' ? 'gif' : 'imagem', arquivo, tamanho: dados.length }, trecho };
+      }
+    }
+    if (!links) throw new Error('LINK_FALHOU');
+    const fator = fatorTempo(efeitos ?? new Set());
+    const inicio = trecho?.inicio ?? 0;
+    const duracao = Math.min(trecho?.duracao ?? padrao, SEG_MAXIMO / fator);
+    const r = await links.baixar(link, ctx.dir, { inicio, duracao, maxMB: Math.min(maxMB, 300) });
+    return {
+      midia: { tipo: 'video', arquivo: r.arquivo, tamanho: 0 },
+      trecho: r.recortado ? { inicio: 0, duracao: trecho?.duracao } : trecho,
+    };
+  }
+
   // ------------------------------------------------------------ !figaudio
 
   /** Monta figurinha + som a partir de um visual e (opcionalmente) um áudio separado. */
-  async function montarComSom(ctx, visual, audio, { modo, trecho, texto }) {
+  async function montarComSom(ctx, visual, audio, opcoes) {
+    const { modo, trecho, texto, efeitos, semFundo } = opcoes;
+    const fator = fatorTempo(efeitos ?? new Set());
     const arqVis = await arquivoDe(ctx, visual);
     let som;
     if (audio) {
       // Com áudio separado, o tempo pedido vale para o áudio (e por padrão ele vai inteiro, até o máximo).
+      // acelerado/lento/reverso também mexem nele.
       som = await extrairSom(await arquivoDe(ctx, audio), ctx.dir, {
         inicio: trecho?.inicio ?? 0,
-        duracao: duracaoPedida(trecho, SEG_MAXIMO),
+        duracao: Math.min(trecho?.duracao ?? SEG_MAXIMO, SEG_MAXIMO / fator),
+        efeitos,
       });
     }
 
     let webp;
     let animada = false;
     if (visual.tipo === 'imagem') {
-      webp = await imagemParaFigurinha(await fsp.readFile(arqVis), { modo, texto });
+      webp = await figDeImagem(await fsp.readFile(arqVis), opcoes);
+      animada = await animadaDeVerdade(webp); // tremer/zoom deixam a foto animada
     } else if (visual.tipo === 'figurinha') {
       const buf = await fsp.readFile(arqVis);
-      animada = isAnimatedWebp(buf);
-      if (!animada) webp = await imagemParaFigurinha(buf, { modo, texto });
-      else webp = texto || buf.length > limiteAnimada(som?.duracao ?? 0, KB_LONGA) ? await animadaComLegenda(buf, texto) : buf;
+      if (!(await animadaDeVerdade(buf))) {
+        webp = await figDeImagem(buf, opcoes);
+        animada = await animadaDeVerdade(webp);
+      } else {
+        if (semFundo) throw new Error('SO_FOTO');
+        animada = true;
+        if (efeitos?.size) webp = await figDeAnimada(ctx, buf, opcoes);
+        else webp = texto || buf.length > limiteAnimada(som?.duracao ?? 0, KB_LONGA) ? await animadaComLegenda(buf, texto) : buf;
+      }
     } else {
+      if (semFundo) throw new Error('SO_FOTO');
       animada = true;
       const v = await videoParaFigurinha(arqVis, ctx.dir, {
-        modo, texto,
+        modo, texto, efeitos,
         inicio: som ? 0 : trecho?.inicio ?? 0,
-        duracao: som ? som.duracao : duracaoPedida(trecho, SEG_PADRAO),
+        // com áudio separado, pega do vídeo o tanto que, depois do efeito, dura o mesmo que o som
+        duracao: som ? som.duracao / fator : duracaoPedida(trecho, SEG_PADRAO),
         maxSeg: SEG_MAXIMO, padraoSeg: SEG_PADRAO, kbLonga: KB_LONGA,
       });
       webp = v.webp;
-      if (!som) som = await extrairSom(arqVis, ctx.dir, { inicio: v.inicio, duracao: v.duracao });
+      if (!som) som = await extrairSom(arqVis, ctx.dir, { inicio: v.inicio, duracao: v.duracao, efeitos });
     }
     return { webp, animada, som };
   }
@@ -381,6 +626,21 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
     const candidatos = [acharMidia(ctx.content), acharMidia(ctx.citada)].filter(Boolean);
     const audio = candidatos.find((m) => m.tipo === 'audio');
     const visual = candidatos.find((m) => m.tipo !== 'audio');
+
+    // Link (TikTok, YouTube...): baixa e usa o som do próprio vídeo.
+    const link = !visual && !audio ? acharLink(args.join(' ')) ?? acharLink(textoDe(ctx.citada)) : null;
+    if (link) {
+      const opcoes = lerOpcoes(args.filter((a) => !a.includes(link)), { video: true });
+      const { midia, trecho } = await midiaDoLink(ctx, link, opcoes, SEG_PADRAO);
+      if (midia.tipo === 'imagem') {
+        await fig(ctx, midia, { ...opcoes, trecho: null });
+        return responder(ctx, `o link era uma foto, então saiu sem som. pra pôr som, responde a figurinha com ${p}figaudio e manda o áudio 🎤`);
+      }
+      if ((await probe(midia.arquivo)).hasAudio) return figComSom(ctx, midia, null, { ...opcoes, trecho });
+      await fig(ctx, midia, { ...opcoes, trecho });
+      return responder(ctx, 'o vídeo do link não tem som, mandei sem 🔇');
+    }
+
     const opcoes = lerOpcoes(args, { video: candidatos.some(temTempo) });
 
     if (visual && audio) return figComSom(ctx, visual, audio, opcoes);
@@ -423,6 +683,89 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
     return enviar(ctx, { sticker: webp, isAnimated: isAnimatedWebp(webp) });
   }
 
+  /** Quem é a pessoa pra coleção de figurinhas salvas (número, quando dá; você é "eu"). */
+  const donoDe = (ctx) => (ctx.msg.key.fromMe ? 'eu' : numerosDe(ctx.msg.key)[0] ?? ctx.pessoa);
+
+  async function salvar(ctx, args) {
+    const midia = acharMidia(ctx.citada);
+    if (midia?.tipo !== 'figurinha') return responder(ctx, `responde uma figurinha com ${p}salvar nome`);
+    if (!args.length) return responder(ctx, `dá um nome pra ela, tipo ${p}salvar bom dia`);
+    const nome = await salvas.salvar(donoDe(ctx), args.join(' '), await bufferDe(ctx, midia));
+    return responder(ctx, `salva ✅ manda ${p}f ${nome} pra usar`);
+  }
+
+  async function listarSalvas(ctx) {
+    const lista = await salvas.listar(donoDe(ctx));
+    if (!lista.length) return responder(ctx, `você ainda não salvou nenhuma. responde uma figurinha com ${p}salvar nome`);
+    return responder(ctx, `*suas figurinhas* (${lista.length}):\n${lista.join(', ')}\n\nmanda ${p}f nome pra usar`);
+  }
+
+  async function apagarSalva(ctx, args) {
+    if (!args.length) return responder(ctx, `qual? tipo ${p}apagar bom dia`);
+    const ok = await salvas.apagar(donoDe(ctx), args.join(' '));
+    return responder(ctx, ok ? 'apagada 🗑️' : `não achei essa. manda ${p}salvas pra ver as suas`);
+  }
+
+  // ------------------------------------------------------------ !quote
+
+  const semAparelho = (jid) => String(jid ?? '').replace(/:\d+@/, '@');
+  const ehVoce = (jid) => {
+    const u = bot.sock?.user;
+    return Boolean(jid) && [u?.id, u?.lid].filter(Boolean).some((x) => semAparelho(x) === semAparelho(jid));
+  };
+  /** +55 31 98888-7777, pra quando não sei o nome. */
+  function numeroBonito(jid) {
+    const n = String(jid ?? '').split('@')[0];
+    if (!jid?.endsWith('@s.whatsapp.net') || !/^\d+$/.test(n)) return 'Alguém';
+    const m = n.match(/^55(\d{2})(\d{4,5})(\d{4})$/);
+    return m ? `+55 ${m[1]} ${m[2]}-${m[3]}` : `+${n}`;
+  }
+
+  async function fotoDePerfil(jid) {
+    try {
+      const url = await Promise.race([bot.sock.profilePictureUrl(jid, 'image'), dormir(8000).then(() => null)]);
+      if (!url) return null;
+      const r = await buscar(url, { signal: AbortSignal.timeout(10_000) });
+      if (!r.ok) return null;
+      const foto = Buffer.from(await r.arrayBuffer());
+      return foto.length < 5_000_000 ? foto : null;
+    } catch {
+      return null; // sem foto ou foto escondida pela privacidade: vai a inicial
+    }
+  }
+
+  async function quote(ctx, args) {
+    const contexto = contextoDe(ctx.content);
+    let texto = textoDe(ctx.citada).trim();
+    let autor;
+    let alt;
+    if (texto) {
+      autor = contexto?.participant || (ctx.grupo ? null : ctx.jid);
+    } else if (args.length) {
+      // !quote texto: o print sai no seu nome (de quem mandou)
+      texto = args.join(' ');
+      autor = ctx.msg.key.fromMe ? bot.sock?.user?.id : ctx.msg.key.participant || ctx.jid;
+      alt = ctx.msg.key.participantAlt;
+    } else {
+      return responder(ctx, `responde uma mensagem de texto com ${p}quote`);
+    }
+    const voce = ehVoce(autor) || (ctx.msg.key.fromMe && !ctx.citada);
+    const nome = voce
+      ? bot.sock?.user?.name || nomes.get('eu') || 'Eu'
+      : nomes.get(autor) ?? nomes.get(alt) ?? (ctx.citada ? numeroBonito(autor) : ctx.msg.pushName || numeroBonito(autor));
+    const foto = await fotoDePerfil(voce ? semAparelho(bot.sock?.user?.id) : autor);
+    const png = await citacaoPng({ nome, texto, foto, id: autor ?? nome });
+    return enviarFigurinha(ctx, await imagemParaFigurinha(png, { modo: 'inteiro' }));
+  }
+
+  async function emojimix(ctx, args) {
+    const emojis = separarEmojis(args.join(' ') || textoDe(ctx.citada));
+    if (!emojis.length) return responder(ctx, `manda dois emojis, tipo ${p}emojimix 😂+🔥`);
+    const [a, b = a] = emojis;
+    const png = await baixarMistura(a, b, { buscar });
+    return enviarFigurinha(ctx, await imagemParaFigurinha(png, { modo: 'inteiro' }));
+  }
+
   async function texto(ctx, args, animado) {
     const t = (args.join(' ') || textoDe(ctx.citada)).trim().slice(0, 80);
     if (!t) return responder(ctx, `escreve o texto depois, tipo ${p}${animado ? 'attp sextou' : 'ttp bom dia'}`);
@@ -436,14 +779,34 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
       case 'fig':
       case 'figvideo': {
         // !fig e !figvideo fazem a mesma coisa; o nome separado é só pra ficar claro no menu.
-        const midia = acharMidia(ctx.content) ?? acharMidia(ctx.citada);
-        if (!midia || midia.tipo === 'audio') {
-          return responder(ctx, nome === 'figvideo'
-            ? `tem que mandar um vídeo junto 🎬 escreve ${p}figvideo na legenda dele\nou responde um vídeo da conversa com ${p}figvideo`
-            : `tem que mandar uma foto junto 📸 escreve ${p}fig na legenda dela\nou responde uma foto da conversa com ${p}fig`);
+        const propria = acharMidia(ctx.content);
+        const midia = propria ?? acharMidia(ctx.citada);
+        if (midia && midia.tipo !== 'audio') {
+          const opcoes = lerOpcoes(args, { video: temTempo(midia) });
+          // Foto de um álbum com !fig na legenda: faz o álbum todo.
+          const album = propria ? await irmaosDoAlbum(ctx) : [];
+          if (album.length > 1) return figEmLote(ctx, album, opcoes);
+          return fig(ctx, midia, opcoes);
         }
-        return fig(ctx, midia, lerOpcoes(args, { video: temTempo(midia) }));
+        // Sem mídia: link, figurinha salva ou as fotos que a pessoa acabou de mandar.
+        const link = acharLink(args.join(' ')) ?? acharLink(textoDe(ctx.citada));
+        if (link) {
+          const opcoes = lerOpcoes(args.filter((a) => !a.includes(link)), { video: true });
+          const r = await midiaDoLink(ctx, link, opcoes, SEG_PADRAO);
+          return fig(ctx, r.midia, { ...opcoes, trecho: r.trecho });
+        }
+        if (args.length) {
+          const salva = await salvas.pegar(donoDe(ctx), args.join(' '));
+          if (salva) return enviar(ctx, { sticker: salva, isAnimated: isAnimatedWebp(salva) });
+        }
+        const ultimas = pegarRecentes(ctx);
+        if (ultimas.length) return figEmLote(ctx, ultimas, lerOpcoes(args, { video: ultimas.some(temTempo) }));
+        return responder(ctx, nome === 'figvideo'
+          ? `tem que mandar um vídeo junto 🎬 escreve ${p}figvideo na legenda dele\nou responde um vídeo da conversa com ${p}figvideo`
+          : `tem que mandar uma foto junto 📸 escreve ${p}fig na legenda dela\nou responde uma foto da conversa com ${p}fig`);
       }
+      case 'semfundo':
+        return executar(ctx, 'fig', ['semfundo', ...args]);
       case 'figaudio':
         return figaudio(ctx, args);
       case 'ttp':
@@ -454,6 +817,16 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
         return toimg(ctx);
       case 'renomear':
         return renomear(ctx, args);
+      case 'quote':
+        return quote(ctx, args);
+      case 'emojimix':
+        return emojimix(ctx, args);
+      case 'salvar':
+        return salvar(ctx, args);
+      case 'salvas':
+        return listarSalvas(ctx);
+      case 'apagar':
+        return apagarSalva(ctx, args);
       case 'menu':
         return responder(ctx, menu(p, { maximo: SEG_MAXIMO }));
       default:
@@ -550,6 +923,17 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
       return;
     }
 
+    // Guarda o nome de quem fala (pro !quote) e os álbuns que chegam.
+    if (!key.fromMe && msg.pushName) {
+      lembrarNome([key.participant, key.participantAlt, grupo ? null : jid, grupo ? null : key.remoteJidAlt], msg.pushName);
+    }
+    if (content.albumMessage) {
+      const a = content.albumMessage;
+      albuns.set(key.id, { esperado: Number(a.expectedImageCount ?? 0) + Number(a.expectedVideoCount ?? 0), t: agora() });
+      if (albuns.size > 200) albuns.delete(albuns.keys().next().value);
+      return;
+    }
+
     // Segunda parte do !figaudio (a foto ou o áudio que faltava).
     const pendente = pendentes.get(ctx.chave);
     if (pendente && pendente.expira < agora()) pendentes.delete(ctx.chave);
@@ -582,7 +966,12 @@ export async function criarBot({ config, pastaDados, cacheGrupos = new Map(), ba
     }
 
     // Comando desconhecido ou mensagem comum: não faz nada (o seu WhatsApp segue normal).
-    if (!nome) return;
+    // Só lembra das fotos/vídeos por uns minutos, pro caso de a pessoa mandar !fig logo depois.
+    if (!nome) {
+      const midia = acharMidia(content);
+      if (midia && ['imagem', 'video', 'gif'].includes(midia.tipo)) lembrarMidia(ctx, midia);
+      return;
+    }
     log.info?.(`📩 ${p}${primeira}${args.length ? ` ${args.join(' ')}` : ''} de ${ctx.quem}`);
     return enfileirar(ctx, () => executar(ctx, nome, args));
   };

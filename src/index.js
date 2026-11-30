@@ -9,6 +9,8 @@ import pino from 'pino';
 import qrcode from 'qrcode-terminal';
 import { checkFfmpeg } from './ffmpeg.js';
 import { criarBot } from './bot.js';
+import { prepararRecorte } from './recorte.js';
+import { criarBaixadorDeLinks } from './links.js';
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const hora = () => new Date().toLocaleTimeString('pt-BR');
@@ -42,7 +44,14 @@ if (faltando.length) {
 // ---------------------------------------------------------------- bot
 
 const cacheGrupos = new Map();
-const bot = await criarBot({ config, pastaDados: path.join(RAIZ, 'dados'), cacheGrupos, log });
+const pastaDados = path.join(RAIZ, 'dados');
+const links = criarBaixadorDeLinks({ pastaBin: path.join(pastaDados, 'bin'), log });
+const bot = await criarBot({ config, pastaDados, cacheGrupos, log, links });
+
+// Downloads de primeira vez (e atualização diária do yt-dlp), em segundo plano: o bot já funciona
+// enquanto isso; só o "sem fundo" e o link esperam terminar.
+prepararRecorte(path.join(pastaDados, 'modelos'), log).catch((err) => log.error('Não consegui baixar o modelo de tirar fundo:', err.message, '(tento de novo no próximo pedido)'));
+links.preparar().catch((err) => log.error('Não consegui preparar o yt-dlp:', err.message, '(tento de novo no próximo link)'));
 // Avisos internos da Baileys vão para dados/baileys.log (ajuda a descobrir problemas de conexão).
 const loggerBaileys = pino(
   { level: process.env.LOG_BAILEYS || 'warn' },

@@ -5,6 +5,11 @@ import path from 'node:path';
 import { ffmpeg, probe } from './ffmpeg.js';
 import { memeLayer, renderText } from './text.js';
 import { isAnimatedWebp } from './exif.js';
+import {
+  efeitosNaImagem, quadrosAnimados, animaFoto, filtrosVideo, filtroTempoVideo, filtrosAudio, fatorTempo,
+} from './efeitos.js';
+
+const SEM_EFEITOS = new Set();
 
 // Limites do WhatsApp para figurinha.
 export const LIMITE_ESTATICA = 100 * 1024;
@@ -104,8 +109,22 @@ async function quadradoCheio(buf) {
   return cortarQuadrado(buf);
 }
 
-/** Foto (ou figurinha parada) -> figurinha parada 512x512. */
-export async function imagemParaFigurinha(buf, { modo = 'auto', texto = '' } = {}) {
+/** Quadros PNG 512 -> figurinha animada (WebP) abaixo do limite. */
+async function webpAnimada(quadros, atraso) {
+  for (const quality of [80, 65, 50, 35, 20]) {
+    const out = await sharp(quadros, { join: { animated: true } })
+      .webp({ quality, loop: 0, delay: quadros.map(() => atraso), effort: 4 })
+      .toBuffer();
+    if (out.length <= LIMITE_ANIMADA) return out;
+  }
+  throw new Error('GRANDE_DEMAIS');
+}
+
+/**
+ * Foto (ou figurinha parada) -> figurinha 512x512.
+ * Com tremer/zoom sai animada; os outros efeitos (pb, fritar...) deixam parada.
+ */
+export async function imagemParaFigurinha(buf, { modo = 'auto', texto = '', efeitos = SEM_EFEITOS } = {}) {
   let img = await sharp(buf, { animated: false }).rotate().png().toBuffer();
   if (modo === 'auto' || modo === 'inteiro') img = await tirarBordas(img);
 
@@ -115,11 +134,17 @@ export async function imagemParaFigurinha(buf, { modo = 'auto', texto = '' } = {
   else if (modo === 'esticar') png = await sharp(img).resize(512, 512, { fit: 'fill' }).ensureAlpha().png().toBuffer();
   else png = await inteira(img);
 
-  const camadas = [];
-  if (modo === 'redondo') camadas.push({ input: circuloSvg, blend: 'dest-in' });
-  if (texto) camadas.push({ input: await memeLayer(texto) });
-  if (camadas.length) png = await sharp(png).composite(camadas).png().toBuffer();
-  return webpParada(png);
+  png = await efeitosNaImagem(png, efeitos);
+  if (modo === 'redondo') png = await sharp(png).composite([{ input: circuloSvg, blend: 'dest-in' }]).png().toBuffer();
+  const legenda = texto ? await memeLayer(texto) : null;
+  const comLegenda = (q) => (legenda ? sharp(q).composite([{ input: legenda }]).png().toBuffer() : q);
+
+  if (animaFoto(efeitos)) {
+    // A legenda fica parada por cima; só a imagem mexe.
+    const { quadros, atraso } = await quadrosAnimados(png, efeitos);
+    return webpAnimada(await Promise.all(quadros.map(comLegenda)), atraso);
+  }
+  return webpParada(await comLegenda(png));
 }
 
 // ---------------------------------------------------------------- figurinha animada
@@ -128,8 +153,8 @@ export async function imagemParaFigurinha(buf, { modo = 'auto', texto = '' } = {
  * Filtro do vídeo até virar [v0] em 512x512 RGBA. `corte` tira barras pretas antes.
  * Cortar/auto: quadrado cheio; em pé, corta mais de baixo do que de cima (igual à foto).
  */
-function filtroVisual(modo, fps, corte) {
-  const ini = `[0:v]fps=${fps}${corte ? `,crop=${corte}` : ''}`;
+function filtroVisual(modo, fps, corte, tempo = '') {
+  const ini = `[0:v]${corte ? `crop=${corte},` : ''}${tempo ? `${tempo},` : ''}fps=${fps}`;
   switch (modo) {
     case 'esticar':
       return `${ini},scale=512:512:flags=lanczos,format=rgba[v0]`;
@@ -191,17 +216,22 @@ export function limiteAnimada(segundos, kbLonga = 1000) {
  * Vai baixando qualidade/fps/tamanho até caber; se nem assim couber, encurta.
  * Devolve { webp, inicio, duracao } com o trecho realmente usado.
  */
-export async function videoParaFigurinha(entrada, dir, { modo = 'auto', texto = '', inicio = 0, duracao, maxSeg = 60, padraoSeg = 10, kbLonga = 1000, limite } = {}) {
+export async function videoParaFigurinha(entrada, dir, {
+  modo = 'auto', texto = '', inicio = 0, duracao, maxSeg = 60, padraoSeg = 10, kbLonga = 1000, limite, efeitos = SEM_EFEITOS,
+} = {}) {
   const info = await probe(entrada);
   if (!info.hasVideo) throw new Error('SEM_VIDEO');
+  // acelerado/lento: `dur` é o pedaço do vídeo original; a figurinha dura dur * fator.
+  const fator = fatorTempo(efeitos);
+  const maxEntrada = maxSeg / fator;
   const total = info.duration || padraoSeg;
   let ini = Math.min(Math.max(0, inicio), Math.max(0, total - 0.3));
-  let dur = Math.min(duracao ?? padraoSeg, maxSeg, total - ini);
+  let dur = Math.min(duracao ?? padraoSeg, maxEntrada, total - ini);
   if (!(dur > 0.1)) {
     ini = 0;
-    dur = Math.min(duracao ?? padraoSeg, maxSeg, total);
+    dur = Math.min(duracao ?? padraoSeg, maxEntrada, total);
   }
-  limite ??= limiteAnimada(dur, kbLonga);
+  limite ??= limiteAnimada(dur * fator, kbLonga);
   const corte = modo === 'auto' || modo === 'inteiro' ? await detectarBarras(entrada, ini, info) : null;
   if (modo === 'auto') {
     const [w, h] = corte ? corte.split(':').map(Number) : [info.width, info.height];
@@ -215,19 +245,25 @@ export async function videoParaFigurinha(entrada, dir, { modo = 'auto', texto = 
 
   const saida = path.join(dir, 'fig.webp');
   const gerar = async ({ fps, q, lado }, segundos) => {
+    const saidaSeg = segundos * fator;
     const args = ['-ss', ini.toFixed(3), '-t', segundos.toFixed(3), '-i', entrada];
     let n = 1;
     const extra = {};
     if (modo === 'redondo') {
-      args.push('-loop', '1', '-framerate', String(fps), '-t', segundos.toFixed(3), '-i', mascara);
+      args.push('-loop', '1', '-framerate', String(fps), '-t', saidaSeg.toFixed(3), '-i', mascara);
       extra.mascara = n++;
     }
     if (texto) {
-      args.push('-loop', '1', '-framerate', String(fps), '-t', segundos.toFixed(3), '-i', legenda);
+      args.push('-loop', '1', '-framerate', String(fps), '-t', saidaSeg.toFixed(3), '-i', legenda);
       extra.legenda = n++;
     }
-    const partes = [filtroVisual(modo, fps, corte)];
+    const partes = [filtroVisual(modo, fps, corte, filtroTempoVideo(efeitos))];
     let atual = 'v0';
+    const fx = filtrosVideo(efeitos, saidaSeg);
+    if (fx.length) {
+      partes.push(`[v0]${fx.join(',')},format=rgba[vfx]`);
+      atual = 'vfx';
+    }
     if (extra.mascara !== undefined) {
       partes.push(`[${extra.mascara}:v]format=gray[m]`, `[${atual}][m]alphamerge[v1]`);
       atual = 'v1';
@@ -256,7 +292,7 @@ export async function videoParaFigurinha(entrada, dir, { modo = 'auto', texto = 
   };
 
   let ultima;
-  for (let i = degrauInicial(dur); i < TENTATIVAS.length; i++) {
+  for (let i = degrauInicial(dur * fator); i < TENTATIVAS.length; i++) {
     const webp = await gerar(TENTATIVAS[i], dur);
     if (webp.length <= limite) return { webp, inicio: ini, duracao: dur };
     ultima = { webp, tentativa: TENTATIVAS[i] };
@@ -280,7 +316,7 @@ export async function videoParaFigurinha(entrada, dir, { modo = 'auto', texto = 
  * Tira o som (até `duracao` s a partir de `inicio`) em Ogg/Opus mono 48 kHz,
  * com fade curto nas pontas para não estalar quando a figurinha repete.
  */
-export async function extrairSom(entrada, dir, { inicio = 0, duracao = 10 } = {}) {
+export async function extrairSom(entrada, dir, { inicio = 0, duracao = 10, efeitos = SEM_EFEITOS } = {}) {
   const saida = path.join(dir, 'som.ogg');
   // Se o arquivo for mais curto que o pedido, o fade de saída tem que cair no fim real.
   const total = (await probe(entrada)).duration;
@@ -288,18 +324,20 @@ export async function extrairSom(entrada, dir, { inicio = 0, duracao = 10 } = {}
     if (inicio >= total) inicio = 0;
     duracao = Math.max(0.1, Math.min(duracao, total - inicio));
   }
-  const fade = Math.max(0, duracao - 0.12).toFixed(3);
+  // acelerado/lento/reverso: o som acompanha o vídeo. `duracao` é do original; o som sai com dur * fator.
+  const durSaida = duracao * fatorTempo(efeitos);
+  const fade = Math.max(0, durSaida - 0.12).toFixed(3);
   const log = await ffmpeg([
     '-ss', inicio.toFixed(3), '-t', duracao.toFixed(3), '-i', entrada,
     '-vn', '-map', '0:a:0', '-ac', '1', '-ar', '48000',
-    '-af', `volumedetect,afade=t=in:st=0:d=0.02,afade=t=out:st=${fade}:d=0.12`,
-    '-c:a', 'libopus', '-b:a', duracao > 20 ? '48k' : '64k', '-f', 'ogg', saida,
+    '-af', [...filtrosAudio(efeitos), 'volumedetect', 'afade=t=in:st=0:d=0.02', `afade=t=out:st=${fade}:d=0.12`].join(','),
+    '-c:a', 'libopus', '-b:a', durSaida > 20 ? '48k' : '64k', '-f', 'ogg', saida,
   ], { timeoutMs: 300_000 });
   const max = log.match(/max_volume:\s*(-?[\d.]+|-inf) dB/);
   const mudo = !max || max[1] === '-inf' || Number(max[1]) < -55;
   const ogg = await fs.readFile(saida);
-  const real = (await probe(saida)).duration || duracao;
-  return { ogg, mudo, duracao: Math.min(real, duracao) };
+  const real = (await probe(saida)).duration || durSaida;
+  return { ogg, mudo, duracao: Math.min(real, durSaida) };
 }
 
 // ---------------------------------------------------------------- figurinha animada recebida
@@ -323,53 +361,72 @@ export async function animadaComLegenda(webp, texto) {
 
 // ---------------------------------------------------------------- figurinha -> foto/vídeo
 
-/** Figurinha -> foto (JPEG) ou vídeo MP4 (se for animada). */
-export async function figurinhaParaMidia(webp, dir) {
+/**
+ * Quadros de uma figurinha animada, prontos pro ffmpeg (rawvideo). Com `fundo`, achata nessa cor;
+ * sem, mantém a transparência (RGBA).
+ */
+async function quadrosDaAnimada(webp, { fundo } = {}) {
   const meta = await sharp(webp, { animated: true }).metadata();
   const n = meta.pages ?? 1;
-  // Animada de 1 quadro só (alguns apps fazem assim) é foto, não vídeo.
-  if (!isAnimatedWebp(webp) || n <= 1) {
-    const foto = await sharp(webp).flatten({ background: '#ffffff' }).jpeg({ quality: 92 }).toBuffer();
-    return { tipo: 'imagem', buffer: foto };
-  }
-  // Decodifica os quadros e manda direto pro ffmpeg. (Antes passava por um GIF, que levava
-  // ~25 s numa figurinha de 10 s e ainda cortava as cores para 256.)
-  const { data, info } = await sharp(webp, { animated: true })
-    .flatten({ background: '#ffffff' })
-    .raw()
-    .toBuffer({ resolveWithObject: true });
+  let img = sharp(webp, { animated: true });
+  img = fundo ? img.flatten({ background: fundo }) : img.ensureAlpha();
+  const { data, info } = await img.raw().toBuffer({ resolveWithObject: true });
   const w = info.width;
   const h = meta.pageHeight ?? info.height / n;
   const tam = w * h * info.channels;
   const quadro = (i) => data.subarray(i * tam, (i + 1) * tam);
   const atrasos = Array.from({ length: n }, (_, i) => (meta.delay?.[i] > 0 ? meta.delay[i] : 100));
 
-  let taxa;
-  let quadros;
+  const entrada = ['-f', 'rawvideo', '-pix_fmt', info.channels === 4 ? 'rgba' : 'rgb24', '-s', `${w}x${h}`];
   if (atrasos.every((d) => d === atrasos[0])) {
-    taxa = `1000/${atrasos[0]}`;
-    quadros = [data];
-  } else {
-    // Cada quadro com um tempo diferente: passa para uma taxa fixa repetindo quadros.
-    const fps = Math.min(30, Math.max(1, Math.round(1000 / Math.min(...atrasos))));
-    const total = atrasos.reduce((a, b) => a + b, 0);
-    quadros = [];
-    let i = 0;
-    let fim = atrasos[0];
-    for (let k = 0, saida = Math.max(1, Math.round((total * fps) / 1000)); k < saida; k++) {
-      while ((k * 1000) / fps >= fim && i < n - 1) fim += atrasos[++i];
-      quadros.push(quadro(i));
-    }
-    taxa = String(fps);
+    return { args: [...entrada, '-framerate', `1000/${atrasos[0]}`, '-i', 'pipe:0'], quadros: [data] };
   }
+  // Cada quadro com um tempo diferente: passa para uma taxa fixa repetindo quadros.
+  const fps = Math.min(30, Math.max(1, Math.round(1000 / Math.min(...atrasos))));
+  const total = atrasos.reduce((x, y) => x + y, 0);
+  const quadros = [];
+  let i = 0;
+  let fim = atrasos[0];
+  for (let k = 0, saida = Math.max(1, Math.round((total * fps) / 1000)); k < saida; k++) {
+    while ((k * 1000) / fps >= fim && i < n - 1) fim += atrasos[++i];
+    quadros.push(quadro(i));
+  }
+  return { args: [...entrada, '-framerate', String(fps), '-i', 'pipe:0'], quadros };
+}
 
+/** true se é animada de verdade (alguns apps marcam como animada uma figurinha de 1 quadro só). */
+export async function animadaDeVerdade(webp) {
+  if (!isAnimatedWebp(webp)) return false;
+  return ((await sharp(webp, { animated: true }).metadata()).pages ?? 1) > 1;
+}
+
+/** Figurinha -> foto (JPEG) ou vídeo MP4 (se for animada). */
+export async function figurinhaParaMidia(webp, dir) {
+  if (!(await animadaDeVerdade(webp))) {
+    const foto = await sharp(webp).flatten({ background: '#ffffff' }).jpeg({ quality: 92 }).toBuffer();
+    return { tipo: 'imagem', buffer: foto };
+  }
+  // Decodifica os quadros e manda direto pro ffmpeg. (Antes passava por um GIF, que levava
+  // ~25 s numa figurinha de 10 s e ainda cortava as cores para 256.)
+  const { args, quadros } = await quadrosDaAnimada(webp, { fundo: '#ffffff' });
   const mp4 = path.join(dir, 'a.mp4');
   await ffmpeg([
-    '-f', 'rawvideo', '-pix_fmt', info.channels === 4 ? 'rgba' : 'rgb24', '-s', `${w}x${h}`, '-framerate', taxa, '-i', 'pipe:0',
+    ...args,
     '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
     '-pix_fmt', 'yuv420p', '-movflags', '+faststart', mp4,
   ], { entrada: quadros });
   return { tipo: 'video', buffer: await fs.readFile(mp4) };
+}
+
+/**
+ * Figurinha animada -> vídeo com transparência (QuickTime RLE), pra passar pelos efeitos
+ * do vídeo (tremer, reverso, acelerado...). Devolve o caminho do arquivo.
+ */
+export async function animadaParaVideo(webp, dir) {
+  const { args, quadros } = await quadrosDaAnimada(webp);
+  const mov = path.join(dir, `animada${Date.now()}.mov`);
+  await ffmpeg([...args, '-c:v', 'qtrle', '-pix_fmt', 'argb', mov], { entrada: quadros });
+  return mov;
 }
 
 // ---------------------------------------------------------------- texto

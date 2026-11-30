@@ -59,6 +59,11 @@ function criarSock() {
       return { key: { id, remoteJid: jid, fromMe: true }, message: { fake: true } };
     },
     async sendPresenceUpdate() {},
+    fotosPedidas: [],
+    async profilePictureUrl(jid) {
+      this.fotosPedidas.push(jid);
+      throw new Error('item-not-found'); // sem foto: o !quote usa a inicial
+    },
     async groupMetadata(jid) {
       return { id: jid, participants: [] };
     },
@@ -74,8 +79,8 @@ const midiaMsg = {
 };
 
 /** Monta uma mensagem recebida. */
-function msg({ jid = AMIGO, participant, participantAlt, fromMe = false, texto, midia, citada, idade = 0, expiracao }) {
-  const contextInfo = citada || expiracao ? { quotedMessage: citada, stanzaId: 'Q1', expiration: expiracao } : undefined;
+function msg({ jid = AMIGO, participant, participantAlt, fromMe = false, texto, midia, citada, idade = 0, expiracao, autorCitada, album, pushName }) {
+  const contextInfo = citada || expiracao ? { quotedMessage: citada, stanzaId: 'Q1', expiration: expiracao, participant: autorCitada } : undefined;
   let message;
   if (midia) {
     const [tipo, f] = midia;
@@ -88,10 +93,12 @@ function msg({ jid = AMIGO, participant, participantAlt, fromMe = false, texto, 
   } else {
     message = { conversation: texto };
   }
+  if (album) message.messageContextInfo = { messageAssociation: { associationType: 1, parentMessageKey: { id: album.id }, messageIndex: album.indice } };
   return {
     key: { remoteJid: jid, fromMe, id: `MSG${seq++}`, participant, participantAlt },
     message,
     messageTimestamp: Math.floor((Date.now() - idade * 1000) / 1000),
+    pushName,
   };
 }
 
@@ -114,9 +121,11 @@ async function novoBot(extra = {}) {
       return { key: { id: `SOM${sons.length}` }, message: {} };
     }),
     log: { error() {}, info() {} },
+    esperaAlbumMs: 400,
+    ...extra.opcoes,
   });
   bot.sock = sock;
-  return { bot, sock, sons };
+  return { bot, sock, sons, pastaDados };
 }
 
 // ---------------------------------------------------------------- casos
@@ -131,12 +140,29 @@ await caso('lerOpcoes: formatos de tempo', async () => {
   assert.deepEqual(lerOpcoes(['5-12'], v).trecho, { inicio: 5, duracao: 7 });
   assert.deepEqual(lerOpcoes(['1:30'], v).trecho, { inicio: 90, duracao: undefined });
   assert.equal(lerOpcoes(['max'], v).trecho.duracao, Infinity);
-  assert.deepEqual(lerOpcoes(['redondo', '15s', 'kkkk', 'bom'], v), { modo: 'redondo', trecho: { inicio: 0, duracao: 15 }, texto: 'kkkk bom' });
+  const basico = ({ modo, trecho, texto }) => ({ modo, trecho, texto });
+  assert.deepEqual(basico(lerOpcoes(['redondo', '15s', 'kkkk', 'bom'], v)), { modo: 'redondo', trecho: { inicio: 0, duracao: 15 }, texto: 'kkkk bom' });
   // em foto, número é legenda
-  assert.deepEqual(lerOpcoes(['20'], { video: false }), { modo: 'auto', trecho: null, texto: '20' });
+  assert.deepEqual(basico(lerOpcoes(['20'], { video: false })), { modo: 'auto', trecho: null, texto: '20' });
   // depois que a legenda começa, tudo é legenda
-  assert.deepEqual(lerOpcoes(['bom', 'redondo', '20s'], v), { modo: 'auto', trecho: null, texto: 'bom redondo 20s' });
+  assert.deepEqual(basico(lerOpcoes(['bom', 'redondo', '20s'], v)), { modo: 'auto', trecho: null, texto: 'bom redondo 20s' });
   assert.equal(lerOpcoes(['0s'], v).texto, '0s');
+});
+
+await caso('lerOpcoes: sem fundo, efeitos (em qualquer ordem) e legenda depois', async () => {
+  const o = lerOpcoes(['sem', 'fundo', 'fritar', 'PB', 'tremer', 'bom', 'dia', 'pb']);
+  assert.equal(o.semFundo, true);
+  assert.equal(o.contorno, true);
+  assert.deepEqual([...o.efeitos].sort(), ['fritar', 'pb', 'tremer']);
+  assert.equal(o.texto, 'bom dia pb'); // depois da legenda, "pb" é texto
+  assert.equal(lerOpcoes(['semfundo']).semFundo, true);
+  assert.equal(lerOpcoes(['sem', 'borda']).contorno, false);
+  assert.equal(lerOpcoes(['sem', 'borda']).semFundo, true);
+  assert.equal(lerOpcoes(['sem', 'graça']).texto, 'sem graça'); // "sem" sozinho é legenda
+  const vid = lerOpcoes(['reverso', 'acelerado', '0:10-0:20'], { video: true });
+  assert.deepEqual([...vid.efeitos].sort(), ['acelerado', 'reverso']);
+  assert.deepEqual(vid.trecho, { inicio: 10, duracao: 10 });
+  assert.deepEqual([...lerOpcoes(['rápido', 'câmera']).efeitos], ['acelerado']);
 });
 
 await caso('menu: !fig e !figaudio no topo, tempo explicado, sem setas', async () => {
@@ -407,6 +433,191 @@ await caso('figurinha automática no privado só quando ligada', async () => {
   assert.equal(sock.enviados.length, 1);
   await bot.aoReceber(msg({ jid: GRUPO, participant: AMIGO, midia: ['imagem', 'foto'] }));
   assert.equal(sock.enviados.length, 1);
+});
+
+
+// ---------------------------------------------------------------- funções novas
+
+const PNG_RECORTE = await sharp({ create: { width: 300, height: 400, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } } })
+  .extend({ top: 20, bottom: 20, left: 20, right: 20, background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer();
+
+await caso('!fig sem fundo: usa o recorte e manda figurinha com transparência', async () => {
+  const chamadas = [];
+  const recortar = async (buf, o) => { chamadas.push(o.contorno); return PNG_RECORTE; };
+  const { bot, sock } = await novoBot({ opcoes: { recortar } });
+  await bot.aoReceber(msg({ texto: '!fig sem fundo', midia: ['imagem', 'foto'] }));
+  await bot.aoReceber(msg({ texto: '!sf sem borda', midia: ['imagem', 'foto'], jid: GRUPO, participant: AMIGO, fromMe: true }));
+  assert.deepEqual(chamadas, [true, false]);
+  const { channels } = await sharp(sock.enviados[0].conteudo.sticker).stats();
+  assert.ok(channels[3].min < 10, 'deveria ter transparência em volta');
+});
+
+await caso('!fig sem fundo: avisa quando não acha o objeto, em vídeo e quando o recortador falha', async () => {
+  const semObjeto = await novoBot({ opcoes: { recortar: async () => { throw new Error('SEM_OBJETO'); } } });
+  await semObjeto.bot.aoReceber(msg({ texto: '!fig sem fundo', midia: ['imagem', 'foto'] }));
+  assert.match(semObjeto.sock.enviados[0].conteudo.text, /não consegui separar o fundo/);
+
+  const video = await novoBot({ opcoes: { recortar: async () => PNG_RECORTE } });
+  await video.bot.aoReceber(msg({ texto: '!fig sem fundo', midia: ['video', 'video'] }));
+  assert.match(video.sock.enviados[0].conteudo.text, /só funciona em foto/);
+
+  const quebrado = await novoBot({ opcoes: { recortar: async () => { throw new Error('ENOENT modelo'); } } });
+  await quebrado.bot.aoReceber(msg({ texto: '!fig sem fundo', midia: ['imagem', 'foto'] }));
+  assert.match(quebrado.sock.enviados[0].conteudo.text, /recortador ainda não tá pronto/);
+});
+
+await caso('!fig com efeitos: foto tremendo sai animada; pb sai parada', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!fig fritar tremer kkk', midia: ['imagem', 'foto'] }));
+  assert.equal(sock.enviados[0].conteudo.isAnimated, true);
+  const { bot: b2, sock: s2 } = await novoBot();
+  await b2.aoReceber(msg({ texto: '!fig pb', midia: ['imagem', 'foto'] }));
+  assert.equal(s2.enviados[0].conteudo.isAnimated, false);
+});
+
+await caso('!figvideo acelerado: a figurinha dura metade', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!figvideo acelerado 4s', midia: ['video', 'video'] }));
+  const meta = await sharp(sock.enviados[0].conteudo.sticker, { animated: true }).metadata();
+  const ms = meta.delay.reduce((a, b) => a + b, 0);
+  assert.ok(ms > 1700 && ms < 2300, `durou ${ms} ms`);
+});
+
+await caso('!fig reverso respondendo uma figurinha animada', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!f redondo', citada: midiaMsg.video('video') }));
+  ARQUIVOS.animada = sock.enviados[0].conteudo.sticker;
+  await bot.aoReceber(msg({ texto: '!fig reverso pb', citada: midiaMsg.figurinha('animada') }));
+  assert.equal(sock.enviados[1].conteudo.isAnimated, true);
+});
+
+await caso('!figaudio lento: o som vai junto, com o dobro do tempo', async () => {
+  const { bot, sons } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!figaudio lento 2s', midia: ['video', 'video'] }));
+  assert.equal(sons.length, 1);
+  assert.ok(Math.abs(sons[0].segundos - 4) < 0.3, `som de ${sons[0].segundos} s`);
+});
+
+await caso('!quote: print da mensagem com o nome guardado de quem mandou', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ jid: GRUPO, participant: AMIGO, texto: 'oi gente', pushName: 'Carlito', fromMe: false }));
+  assert.equal(bot.nomes.get(AMIGO), undefined, 'grupo não ativado: não guarda nada');
+  bot.gruposAtivos.add(GRUPO);
+  await bot.aoReceber(msg({ jid: GRUPO, participant: AMIGO, texto: 'oi gente', pushName: 'Carlito' }));
+  assert.equal(bot.nomes.get(AMIGO), 'Carlito');
+  await bot.aoReceber(msg({ jid: GRUPO, participant: AMIGO, texto: '!quote', citada: { conversation: 'eu não fui 😂' }, autorCitada: AMIGO }));
+  assert.ok(sock.enviados[0].conteudo.sticker);
+  assert.deepEqual(sock.fotosPedidas, [AMIGO]);
+  await bot.aoReceber(msg({ jid: GRUPO, participant: '5531933334444@s.whatsapp.net', texto: '!q' }));
+  assert.match(sock.enviados[1].conteudo.text, /responde uma mensagem de texto/);
+});
+
+await caso('!emojimix: monta a URL do Emoji Kitchen e avisa quando não existe', async () => {
+  const urls = [];
+  const png = await sharp({ create: { width: 534, height: 534, channels: 4, background: '#ffcc00' } }).png().toBuffer();
+  const buscar = async (url) => { urls.push(url); return { ok: true, arrayBuffer: async () => png }; };
+  const { bot, sock } = await novoBot({ opcoes: { buscar } });
+  await bot.aoReceber(msg({ texto: '!emojimix 😂+🔥' }));
+  assert.deepEqual(urls, ['https://www.gstatic.com/android/keyboard/emojikitchen/20201001/u1f602/u1f602_u1f525.png']);
+  assert.ok(sock.enviados[0].conteudo.sticker);
+  await bot.aoReceber(msg({ texto: '!mix ❤🐶' }));
+  assert.match(sock.enviados[1].conteudo.text, /não têm mistura/);
+});
+
+await caso('!fig + link: baixa só o pedaço pedido e faz a figurinha; link interno é recusado', async () => {
+  const pedidos = [];
+  const links = {
+    async baixar(link, destino, o) {
+      pedidos.push({ link, ...o });
+      const arquivo = path.join(destino, 'link.mp4');
+      await fs.writeFile(arquivo, ARQUIVOS.video);
+      return { arquivo, recortado: true };
+    },
+  };
+  const { bot, sock } = await novoBot({ opcoes: { links } });
+  await bot.aoReceber(msg({ texto: '!fig 0:01-0:03 https://www.tiktok.com/@a/video/123 kkk' }));
+  assert.equal(pedidos[0].link, 'https://www.tiktok.com/@a/video/123');
+  assert.equal(pedidos[0].inicio, 1);
+  assert.equal(pedidos[0].duracao, 2);
+  assert.equal(sock.enviados[0].conteudo.isAnimated, true);
+  await bot.aoReceber(msg({ texto: '!fig http://192.168.0.1/admin', jid: GRUPO, participant: AMIGO, fromMe: true }));
+  assert.match(sock.enviados[1].conteudo.text, /esse link não dá/);
+  assert.equal(pedidos.length, 1);
+});
+
+await caso('!figaudio + link: figurinha com o som do vídeo', async () => {
+  const links = {
+    async baixar(_link, destino) {
+      const arquivo = path.join(destino, 'link.mp4');
+      await fs.writeFile(arquivo, ARQUIVOS.video);
+      return { arquivo, recortado: true };
+    },
+  };
+  const { bot, sons } = await novoBot({ opcoes: { links } });
+  await bot.aoReceber(msg({ texto: '!figaudio https://youtu.be/abc 2s' }));
+  assert.equal(sons.length, 1);
+  assert.equal(sons[0].animada, true);
+});
+
+await caso('link direto de imagem não usa o yt-dlp', async () => {
+  const buscar = async () => ({ ok: true, headers: new Headers({ 'content-type': 'image/jpeg' }), arrayBuffer: async () => ARQUIVOS.foto });
+  const { bot, sock } = await novoBot({ opcoes: { buscar, links: { baixar: async () => { throw new Error('não devia chamar'); } } } });
+  await bot.aoReceber(msg({ texto: '!fig https://exemplo.com/foto.jpg' }));
+  assert.equal(sock.enviados[0].conteudo.isAnimated, false);
+});
+
+await caso('figurinhas salvas: !salvar, !f nome, !salvas e !apagar (cada pessoa tem as suas)', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!salvar Bom Dia!', citada: midiaMsg.figurinha('figurinha') }));
+  assert.match(sock.enviados[0].conteudo.text, /salva ✅ manda !f bom-dia/);
+  await bot.aoReceber(msg({ texto: '!f bom dia' }));
+  assert.deepEqual(sock.enviados[1].conteudo.sticker, ARQUIVOS.figurinha);
+  await bot.aoReceber(msg({ texto: '!salvas' }));
+  assert.match(sock.enviados[2].conteudo.text, /bom-dia/);
+  // outra pessoa não vê as suas
+  await bot.aoReceber(msg({ jid: '5531955556666@s.whatsapp.net', texto: '!salvas' }));
+  assert.match(sock.enviados[3].conteudo.text, /ainda não salvou/);
+  await bot.aoReceber(msg({ texto: '!apagar bom dia' }));
+  assert.match(sock.enviados[4].conteudo.text, /apagada/);
+});
+
+await caso('!salvar sem responder figurinha explica como usa', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ texto: '!salvar oi' }));
+  assert.match(sock.enviados[0].conteudo.text, /responde uma figurinha com !salvar nome/);
+});
+
+await caso('álbum com !fig na legenda de uma foto: faz todas, na ordem', async () => {
+  const { bot, sock } = await novoBot();
+  const album = { id: 'ALB1' };
+  await bot.aoReceber({ ...msg({ texto: 'x' }), message: { albumMessage: { expectedImageCount: 3 } }, key: { remoteJid: AMIGO, id: 'ALB1', fromMe: false } });
+  const tarefa = bot.aoReceber(msg({ texto: '!fig', midia: ['imagem', 'foto'], album: { ...album, indice: 0 } }));
+  await bot.aoReceber(msg({ midia: ['imagem', 'foto'], album: { ...album, indice: 1 } }));
+  await bot.aoReceber(msg({ midia: ['video', 'video'], album: { ...album, indice: 2 } }));
+  await tarefa;
+  const figs = sock.enviados.filter((e) => e.conteudo.sticker);
+  assert.equal(figs.length, 3);
+  assert.deepEqual(figs.map((f) => f.conteudo.isAnimated), [false, false, true]);
+});
+
+await caso('mandou fotos e depois !fig: vira todas (e só uma vez)', async () => {
+  const { bot, sock } = await novoBot();
+  await bot.aoReceber(msg({ midia: ['imagem', 'foto'] }));
+  await bot.aoReceber(msg({ midia: ['imagem', 'foto'] }));
+  assert.equal(sock.enviados.length, 0, 'sem comando o bot não faz nada');
+  await bot.aoReceber(msg({ texto: '!fig' }));
+  assert.equal(sock.enviados.filter((e) => e.conteudo.sticker).length, 2);
+  await bot.aoReceber(msg({ texto: '!fig' }));
+  assert.match(sock.enviados.at(-1).conteudo.text, /tem que mandar uma foto junto/);
+});
+
+await caso('fotos antigas (mais de 3 min) não entram no !fig', async () => {
+  let t = Date.now();
+  const { bot, sock } = await novoBot({ opcoes: { agora: () => t } });
+  await bot.aoReceber(msg({ midia: ['imagem', 'foto'] }));
+  t += 4 * 60_000;
+  await bot.aoReceber({ ...msg({ texto: '!fig' }), messageTimestamp: Math.floor(t / 1000) });
+  assert.match(sock.enviados.at(-1).conteudo.text, /tem que mandar uma foto junto/);
 });
 
 await fs.rm(dir, { recursive: true, force: true });
